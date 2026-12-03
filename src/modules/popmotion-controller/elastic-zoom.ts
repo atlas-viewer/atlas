@@ -1,19 +1,21 @@
 /**
  * Opt-in elastic zoom for the popmotion controller, ported from the Swift Atlas viewer.
  *
+ * Touch:
  * - Zooming past either scale limit resists instead of stopping.
  * - Below fit, the content eases back towards centre while zooming out.
  * - Letting go settles to fit (or the maximum) with an anchored exponential ease-out.
  * - Drags rubber band at the edges and spring back.
  *
+ * Wheel, trackpad and mouse keep the controller's usual curves and hard limits. The one
+ * addition is that zooming out walks the content back to centre on its way to fit.
+ *
  * Direct manipulation keeps an unconstrained camera and derives the visible one from it
  * with `present`, so the result depends on where the input is now, not on how it got there.
- * Touch rubber bands at the edges. Wheel and trackpad input has no finger on the glass,
- * so it stays hard against the edges and is only elastic in scale.
  */
 import type { Runtime } from '../../renderer/runtime';
 import { easingFunctions } from '../../utility/easing-functions';
-import { DnaFactory, type Strand } from '../../utility/precise-dna';
+import { dna, DnaFactory, type Strand } from '../../utility/precise-dna';
 import { rotatePoint } from '../../world-objects/world-object';
 import {
   lerp,
@@ -23,11 +25,10 @@ import {
   resistScale,
   rubberBand,
   settleEase,
+  smoothstep,
   stepMomentumAxis,
-  stepRawScale,
   unresistScale,
   unrubberBand,
-  WheelTail,
 } from './elastic-zoom-math';
 
 export type ElasticZoomOptions = {
@@ -39,10 +40,11 @@ export type ElasticZoomOptions = {
   recenterRange?: number;
   /** Duration of the return to fit or to the maximum, in ms. Default 250. */
   settleDuration?: number;
-  /** A wheel has no release: input counts as finished after this quiet period, in ms. Default 180. */
-  wheelReleaseDelay?: number;
-  /** Log scale per pixel of ctrl+wheel delta, which is how browsers report trackpad pinch. Default 0.01. */
-  pinchWheelSensitivity?: number;
+  /**
+   * Wheel and trackpad: how far above fit zooming out starts walking the content back to
+   * centre, as a fraction of fit. 1 starts at twice fit. Default 1.
+   */
+  wheelRecenterRange?: number;
   /** Keep drags horizontal while at minimum zoom. Default false. */
   lockVerticalPanAtMinimum?: boolean;
   /** Edge rubber band reach as a fraction of the viewport. Default 0.35. */
@@ -56,8 +58,7 @@ export const defaultElasticZoomOptions: Required<Omit<ElasticZoomOptions, 'reduc
   recenter: true,
   recenterRange: 0.18,
   settleDuration: 250,
-  wheelReleaseDelay: 180,
-  pinchWheelSensitivity: 0.01,
+  wheelRecenterRange: 1,
   lockVerticalPanAtMinimum: false,
   edgeResistance: 0.35,
 };
@@ -99,21 +100,10 @@ type PinchSession = {
   ratio: number;
 };
 
-type WheelSession = {
-  kind: 'wheel';
-  camera: Camera;
-  raw: number;
-  cursor: Point;
-  lastAt: number;
-  overshootEvents: number;
-  /** Safari gesture events report their own end, so no quiet period applies. */
-  gesture?: { raw: number };
-};
-
 /** One finger left after a pinch. It becomes a pan only once it travels. */
 type HandoffSession = { kind: 'handoff'; start: Point };
 
-type Session = PanSession | PinchSession | WheelSession | HandoffSession;
+type Session = PanSession | PinchSession | HandoffSession;
 
 const PAN_SLOP_PX = 5;
 const HANDOFF_SLOP_PX = 12;
@@ -124,19 +114,9 @@ const MAX_GLIDE_MS = 200;
 
 export type ElasticZoomSettings = {
   options: ElasticZoomOptions | (() => ElasticZoomOptions);
-  zoomWheelConstant: number;
   enableMomentum: boolean;
   momentumStrength: number;
   momentumTimeConstant: number;
-};
-
-export type WheelInput = {
-  point: Point;
-  deltaY: number;
-  /** normalize-wheel's spin, which keeps notch size the same as the non-elastic controller. */
-  spinY: number;
-  deltaMode?: number;
-  ctrlKey?: boolean;
 };
 
 export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSettings) {
@@ -144,7 +124,6 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
   let momentum: { x: number; y: number } | undefined;
   let settling = false;
   let size = viewSize();
-  const tail = new WheelTail();
 
   const now = () => performance.now();
 
@@ -405,16 +384,14 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
     session = undefined;
     settling = false;
     stopMomentum();
-    tail.reset();
   }
 
   /** Stop everything before direct manipulation. Returns true if elastic motion was interrupted. */
   function grab() {
-    const interrupted = settling || !!momentum || session?.kind === 'wheel' || session?.kind === 'handoff';
+    const interrupted = settling || !!momentum || session?.kind === 'handoff';
     session = undefined;
     settling = false;
     stopMomentum();
-    tail.reset();
     runtime.transitionManager.stopTransition();
     runtime.transitionManager.forgetResumableTransitions();
     return interrupted;
@@ -660,119 +637,53 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
     if (remaining) session = { kind: 'handoff', start: remaining };
   }
 
-  // Wheel and trackpad.
+  // Wheel, trackpad and mouse. The controller moves these as usual; only the end of a
+  // zoom out changes, so that it arrives at fit already centred.
 
-  function startWheel(cursor: Point, at: number): WheelSession {
-    stopMomentum();
-    settling = false;
-    const shown = read();
-    const camera = invert(shown, false);
-    const range = limits(shown);
-    return {
-      kind: 'wheel',
-      camera,
-      raw: unresistScale(shown.scale, range.min, range.max, options().resistance),
-      cursor,
-      lastAt: at,
-      overshootEvents: 0,
+  /**
+   * Given where a zoom out is heading, take out part of its distance from centre: none at
+   * `wheelRecenterRange` above fit, all of it at fit. The share removed by a step depends
+   * only on the scales it joins, so the size of the steps does not matter.
+   */
+  function recentred(from: Strand, to: Strand): Strand {
+    if (!recenters() || !hasFit()) return to;
+    const scaleOf = (target: Strand) => runtime.renderer.getScale(target[3] - target[1], target[4] - target[2]);
+    const next: Camera = {
+      x: (to[1] + to[3]) / 2,
+      y: (to[2] + to[4]) / 2,
+      scale: scaleOf(to),
+      rotation: runtime.viewRotation,
     };
+    const fitted = fit(next.rotation).scale;
+    const range = options().wheelRecenterRange;
+    const offCentre = (scale: number) => {
+      const above = scale / fitted - 1;
+      if (above <= 1e-3) return 0;
+      return range > 0 ? smoothstep(above / range) : 1;
+    };
+    const before = offCentre(scaleOf(from));
+    const after = offCentre(next.scale);
+    const keepShare = after === 0 ? 0 : before > 0 ? Math.min(1, after / before) : 1;
+    if (keepShare === 1) return to;
+    const middle = centred(next);
+    // Move the target rather than rebuild it, so the zoom curve is left exactly as it was.
+    const dx = (middle.x - next.x) * (1 - keepShare);
+    const dy = (middle.y - next.y) * (1 - keepShare);
+    const moved = dna(to);
+    moved[1] += dx;
+    moved[2] += dy;
+    moved[3] += dx;
+    moved[4] += dy;
+    return moved;
   }
 
-  /** Move the wheel's camera to a requested scale, keeping what is under the cursor there. */
-  function zoomWheel(wheel: WheelSession, raw: number, duration: number) {
-    const range = limits(wheel.camera);
-    if (reducesMotion()) raw = Math.max(range.min, Math.min(range.max, raw));
-    wheel.raw = raw;
-    const scale = resistScale(raw, range.min, range.max, options().resistance);
-    const anchor = toWorld(wheel.camera, wheel.cursor);
-    wheel.camera = constrain(keep({ ...wheel.camera, scale }, anchor, wheel.cursor), 'hard');
-    const goal = present(wheel.camera, false);
-    animate(goal, {
-      duration,
-      anchor: toWorld(read(), wheel.cursor),
-      easing: easingFunctions.easeOutExpo,
-      settle: false,
-    });
-  }
-
-  /** Input has finished: return from beyond the limits, from wherever the glide has reached. */
-  function endWheel() {
-    if (session?.kind !== 'wheel') return;
-    const { camera, cursor } = session;
-    session = undefined;
-    if (belowFit(camera)) {
-      settle(fit(camera.rotation));
-    } else if (outsideLimits(camera)) {
-      const target = constrained(camera, cursor);
-      settle(target, toWorld(camera, cursor));
-    }
-  }
-
-  function wheel(input: WheelInput) {
-    const at = now();
-    const delta = input.deltaY;
-    if (!delta || !hasFit()) return;
-    // Browsers report a trackpad pinch as ctrl+wheel with small pixel deltas.
-    const pinch = !!input.ctrlKey && !input.deltaMode && Math.abs(delta) < 50;
-    const factor = pinch
-      ? Math.exp(-delta * options().pinchWheelSensitivity)
-      : 1 / Math.max(0.1, 1 + input.spinY / settings.zoomWheelConstant);
-    if (tail.swallows(delta, at, options().wheelReleaseDelay)) return;
-    // Pinches and line-mode wheels have no inertia.
-    if (pinch || input.deltaMode) tail.reset();
-    else tail.record(delta, at);
-    if (factor === 1 || session?.kind === 'pinch') return;
-    if (session?.kind === 'pan') {
-      zoomWhileDragging(session, factor);
-      return;
-    }
-    if (session?.kind !== 'wheel') session = startWheel(input.point, at);
-    const current = session as WheelSession;
-    current.cursor = input.point;
-    current.lastAt = at;
-    const range = limits(current.camera);
-    const raw = stepRawScale(current.raw, factor, range.min, range.max, options().resistance);
-    zoomWheel(current, raw, Math.min(MAX_GLIDE_MS, 2000 * Math.abs(1 - 1 / factor)));
-    const scale = current.camera.scale;
-    const pushingOut = (scale < range.min && factor < 1) || (scale > range.max && factor > 1);
-    current.overshootEvents = pushingOut ? current.overshootEvents + 1 : 0;
-    if (current.overshootEvents >= 4 && tail.isDecaying()) {
-      tail.swallow();
-      endWheel();
-    }
-  }
-
-  /** A wheel turned mid-drag zooms within the limits and leaves the drag in progress. */
-  function zoomWhileDragging(pan: PanSession, factor: number) {
-    const range = limits(pan.camera);
-    pan.rescale = undefined;
-    pan.anchor = toWorld(pan.camera, pan.point);
-    pan.grip = { x: 0, y: 0 };
-    pan.start = { x: pan.start.x, y: pan.lockY ? pan.start.y : pan.point.y };
-    pan.camera = { ...pan.camera, scale: Math.max(range.min, Math.min(range.max, pan.camera.scale * factor)) };
-    pan.lockY = options().lockVerticalPanAtMinimum && atMinimum(pan.camera);
-    pan.samples = [{ ...pan.point, t: now() }];
-    updatePan(pan);
-  }
-
-  // Safari trackpad pinch.
-
-  function gestureStart(point: Point) {
-    grab();
+  /** Come back inside the limits, if a touch left the view outside them. */
+  function rest() {
+    cancel();
     if (!hasFit()) return;
-    const current = startWheel(point, now());
-    current.gesture = { raw: current.raw };
-    session = current;
-  }
-
-  function gestureChange(point: Point, scale: number) {
-    if (session?.kind !== 'wheel' || !session.gesture || !(scale > 0)) return;
-    session.cursor = point;
-    zoomWheel(session, session.gesture.raw * scale, 0);
-  }
-
-  function gestureEnd() {
-    if (session?.kind === 'wheel' && session.gesture) endWheel();
+    const shown = read();
+    if (belowFit(shown)) settle(fit(shown.rotation));
+    else if (outsideLimits(shown)) settle(constrained(shown, viewCentre()));
   }
 
   function frame(delta: number) {
@@ -789,21 +700,15 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
       return;
     }
     if (settling && !runtime.transitionManager.hasPending()) settling = false;
-    if (session?.kind === 'wheel' && !session.gesture) {
-      if (now() - session.lastAt >= options().wheelReleaseDelay && !runtime.transitionManager.hasPending()) {
-        endWheel();
-      }
-    } else if (session?.kind === 'pan' && session.rescale) {
+    if (session?.kind === 'pan' && session.rescale) {
       updatePan(session);
     }
     stepMomentum(delta);
   }
 
   return {
-    wheel,
-    gestureStart,
-    gestureChange,
-    gestureEnd,
+    recentred,
+    rest,
     panStart,
     panMove,
     panEnd,

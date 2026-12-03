@@ -30,7 +30,7 @@ function applyMode() {
   $('mode-current').setAttribute('aria-pressed', String(mode === 'current'));
   $('mode-elastic').setAttribute('aria-pressed', String(mode === 'elastic'));
   $('tuning').toggleAttribute('disabled', mode === 'current');
-  $('mode-label').textContent = mode === 'current' ? 'Current' : 'New (elastic)';
+  $('mode-label').textContent = mode === 'current' ? 'Current' : 'New';
   document.body.dataset.mode = mode;
   if (!viewer) return;
   const { runtime, canvas } = viewer;
@@ -114,13 +114,12 @@ function readout() {
   ctx.lineWidth = 1;
 }
 
-type Slider = 'resistance' | 'recenterRange' | 'settleDuration' | 'wheelReleaseDelay' | 'pinchWheelSensitivity';
+type Slider = 'resistance' | 'recenterRange' | 'settleDuration' | 'wheelRecenterRange';
 const SLIDERS: Array<[Slider, (v: number) => string]> = [
   ['resistance', (v) => v.toFixed(1)],
   ['recenterRange', (v) => `${Math.round(v * 100)}% below fit`],
   ['settleDuration', (v) => `${v} ms`],
-  ['wheelReleaseDelay', (v) => `${v} ms`],
-  ['pinchWheelSensitivity', (v) => v.toFixed(3)],
+  ['wheelRecenterRange', (v) => `from ${(1 + v).toFixed(1)}× fit`],
 ];
 
 function syncControls() {

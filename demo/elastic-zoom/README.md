@@ -22,15 +22,13 @@ Query parameters: `?mode=current` starts on the current behaviour, `?image=<info
 
 ## What to try
 
-| Input | Try | Elastic behaviour |
+| Input | Try | New behaviour |
 | --- | --- | --- |
-| Mouse wheel | Notch out past fit, stop | Resists, eases to centre, settles after the quiet period |
-| Mouse wheel | Notch in past maximum | Resists, settles about the cursor |
-| Trackpad pinch | Pinch out past fit, lift | Same, using the quiet period (Safari reports the lift itself) |
-| Trackpad scroll | Flick out past fit | The inertial tail is cut short instead of holding the stretch |
-| Touch | Pinch out, lift both | Settles to fit |
+| Mouse wheel, trackpad scroll or pinch | Zoom in off-centre, then zoom out | Usual curve and hard stop; walks back to centre on the way to fit |
+| Mouse drag | Drag and flick | Same as current |
+| Touch | Pinch out past fit, lift both | Resists, eases to centre, settles to fit |
 | Touch | Pinch, lift one finger, keep dragging | Zoom settles while the remaining finger drags |
-| Drag | Pull past an edge, flick | Rubber band, spring back, momentum |
+| Touch drag | Pull past an edge, flick | Rubber band, spring back, momentum |
 
 Switching mode swaps the controller on the live viewer, so you can compare from the same camera.
 The demo turns `lockVerticalPanAtMinimum` on, as the Theseus reader does; the library default is off.

@@ -141,201 +141,173 @@ describe('default behaviour is unchanged', () => {
   });
 });
 
-describe('wheel', () => {
-  test('stays anchored under the cursor while inside the limits', () => {
-    const h = setup();
-    const anchor = h.under(330, 140);
-    h.wheel(-120, 330, 140);
-    h.run(400);
-    expect(h.relative()).toBeGreaterThan(1);
-    expect(h.screenOf(anchor).x).toBeCloseTo(330, 3);
-    expect(h.screenOf(anchor).y).toBeCloseTo(140, 3);
+/**
+ * The same input given to the default controller and to the elastic one. Home padding of
+ * zero makes both agree about where fit is.
+ */
+function pair(options: Parameters<typeof setup>[0] = {}) {
+  return [setup({ ...options, config: {} }), setup({ ...options, config: { elasticZoom: true } })] as const;
+}
+
+/** Run the same steps on both, a harness at a time so that each keeps its own clock. */
+function trace(h: ReturnType<typeof setup>, steps: Array<(h: ReturnType<typeof setup>) => void>) {
+  return steps.map((step) => {
+    step(h);
+    return Array.from(h.runtime.target);
+  });
+}
+
+const notches = (count: number, deltaY: number, x: number, y: number, gap = 48, extra = {}) =>
+  Array.from({ length: count }, () => [
+    (h: ReturnType<typeof setup>) => void h.wheel(deltaY, x, y, extra),
+    ...Array.from({ length: gap / 16 }, () => (h: ReturnType<typeof setup>) => h.frame(16)),
+  ]).flat();
+
+const SHAPES = [
+  { name: 'a page much like the view', world: { width: 2000, height: 1400 }, cursor: [480, 380] },
+  { name: 'a tall image', world: { width: 1000, height: 3000 }, cursor: [470, 60] },
+  { name: 'a wide image', world: { width: 6000, height: 1500 }, cursor: [60, 390] },
+] as const;
+
+describe('wheel and trackpad keep the usual feel', () => {
+  test('zooming in is identical to the default controller, frame by frame', () => {
+    const steps = [...notches(20, -100, 330, 140), ...notches(6, -4, 100, 300, 16, { ctrlKey: true })];
+    const [a, b] = pair();
+    expect(trace(b, steps)).toEqual(trace(a, steps));
   });
 
-  test('goes elastically below fit and settles home once the wheel is quiet', () => {
-    const h = setup();
-    for (let i = 0; i < 8; i++) {
-      h.wheel(120, 330, 140);
-      h.frame(30);
+  test('zooming out far above fit is identical to the default controller', () => {
+    const [a, b] = pair();
+    a.zoomTo(8, a.under(250, 200));
+    b.zoomTo(8, b.under(250, 200));
+    const steps = notches(10, 100, 330, 140);
+    const expected = trace(a, steps);
+    expect(trace(b, steps)).toEqual(expected);
+    expect(b.relative()).toBeGreaterThan(2);
+  });
+
+  for (const shape of SHAPES) {
+    for (const gap of [48, 400]) {
+      test(`zooming out ${shape.name} with a ${gap} ms rhythm arrives centred at fit without a bounce`, () => {
+        const h = setup({ world: shape.world });
+        h.zoomTo(5, h.under(40, 40));
+        const middle = { x: shape.world.width / 2, y: shape.world.height / 2 };
+        let previous = h.screenOf(middle);
+        let scale = h.relative();
+        let largest = 0;
+        for (const step of notches(45, 100, shape.cursor[0], shape.cursor[1], gap)) {
+          step(h);
+          // Never below fit, and never back out of a zoom out.
+          expect(h.relative()).toBeGreaterThanOrEqual(1 - 1e-4);
+          expect(h.relative()).toBeLessThanOrEqual(scale + 1e-4);
+          scale = h.relative();
+          const next = h.screenOf(middle);
+          largest = Math.max(largest, Math.hypot(next.x - previous.x, next.y - previous.y));
+          previous = next;
+        }
+        h.run(1500);
+        h.expectHome(3);
+        // No single frame moves the image far, so there is no snap at the end.
+        expect(largest).toBeLessThan(60);
+        expect(Math.hypot(h.screenOf(middle).x - previous.x, h.screenOf(middle).y - previous.y)).toBeLessThan(1);
+      });
     }
-    const stretched = h.relative();
-    expect(stretched).toBeLessThan(0.95);
-    expect(stretched).toBeGreaterThan(Math.exp(-1 / 2.2));
-    // Still inside the quiet period.
-    h.run(100);
-    expect(h.relative()).toBeLessThan(0.95);
-    h.run(100);
-    const settling = h.relative();
-    expect(settling).toBeGreaterThan(stretched);
-    h.run(400);
-    h.expectHome();
-    expect(h.runtime.transitionManager.hasPending()).toBe(false);
+  }
+
+  test('the zoom curve while zooming out is the default one', () => {
+    const [a, b] = pair();
+    a.zoomTo(5);
+    b.zoomTo(5);
+    const scales = (h: ReturnType<typeof setup>) =>
+      notches(25, 100, 450, 350).map((step) => (step(h), h.scale()));
+    const expected = scales(a);
+    // Edge clamping rounds the viewport to whole world units, so allow for that and no more.
+    scales(b).forEach((value, i) => expect(value / expected[i]).toBeCloseTo(1, 3));
   });
 
-  test('the settle takes the configured time', () => {
-    const h = setup({ config: { elasticZoom: { settleDuration: 1000, wheelReleaseDelay: 300 } } });
-    for (let i = 0; i < 8; i++) {
-      h.wheel(120);
-      h.frame(30);
+  test('a wheel at fit stays still', () => {
+    const h = setup();
+    for (const step of notches(8, 120, 330, 140)) {
+      step(h);
+      h.expectHome(3);
     }
-    h.run(300);
-    h.run(500);
-    expect(h.relative()).toBeLessThan(0.9999);
-    h.run(700);
-    h.expectHome();
   });
 
-  test('options are read live', () => {
-    const options = { resistance: 20 };
-    const h = setup({ config: { elasticZoom: options } });
-    for (let i = 0; i < 6; i++) h.wheel(120), h.frame(40);
-    h.frame(100);
-    const firm = h.relative();
-    h.run(600);
-    options.resistance = 0.2;
-    for (let i = 0; i < 6; i++) h.wheel(120), h.frame(40);
-    h.frame(100);
-    expect(h.relative()).toBeLessThan(firm - 0.05);
+  test('stops at the maximum like the default controller', () => {
+    const [a, b] = pair();
+    a.zoomTo(100);
+    b.zoomTo(100);
+    const steps = notches(8, -120, 300, 220);
+    const expected = trace(a, steps);
+    expect(trace(b, steps)).toEqual(expected);
   });
 
-  test('eases off-centre content back to centre while zooming out, without jumps', () => {
-    const h = setup();
-    h.zoomTo(1.6, h.under(120, 100));
-    let previous = h.screenOf({ x: 1000, y: 700 });
-    let largest = 0;
-    for (let i = 0; i < 80; i++) {
-      h.wheel(8, 140, 120);
-      h.frame(40);
-      const next = h.screenOf({ x: 1000, y: 700 });
-      largest = Math.max(largest, Math.hypot(next.x - previous.x, next.y - previous.y));
-      previous = next;
+  test('wheel recentring can start closer to fit', () => {
+    const h = setup({ world: SHAPES[1].world, config: { elasticZoom: { wheelRecenterRange: 0.2 } } });
+    const plain = setup({ world: SHAPES[1].world, config: {} });
+    for (const each of [h, plain]) {
+      each.zoomTo(5, each.under(40, 40));
+      for (const step of notches(14, 100, 470, 60)) step(each);
+      expect(each.relative()).toBeGreaterThan(1.25);
     }
-    h.frame(120);
-    expect(h.relative()).toBeLessThan(0.82);
-    expect(h.centre().x).toBeCloseTo(h.home().x, 1);
-    expect(h.centre().y).toBeCloseTo(h.home().y, 1);
-    expect(largest).toBeLessThan(25);
+    expect(h.centre().x).toBeCloseTo(plain.centre().x, 3);
+    expect(h.centre().y).toBeCloseTo(plain.centre().y, 3);
   });
 
-  test('zero-size steps do not drift the view while below fit', () => {
-    const h = setup();
-    h.zoomTo(1.3, h.under(100, 80));
-    for (let i = 0; i < 12; i++) h.wheel(40, 100, 80), h.frame(40);
-    h.frame(100);
-    expect(h.relative()).toBeLessThan(1);
-    const before = { ...h.centre(), scale: h.scale() };
-    // A vanishingly small step is a vanishingly small move, however many arrive.
-    for (let i = 0; i < 20; i++) h.wheel(1e-6, 100, 80, { ctrlKey: true }), h.frame(16);
-    expect(h.centre().x).toBeCloseTo(before.x, 2);
-    expect(h.centre().y).toBeCloseTo(before.y, 2);
-    expect(h.scale()).toBeCloseTo(before.scale, 6);
+  test('a mouse drag and flick are identical to the default controller', () => {
+    const steps: Array<(h: ReturnType<typeof setup>) => void> = [
+      (h) => void h.mouse('mousedown', 100, 200),
+      ...Array.from({ length: 6 }, (_, i) => (h: ReturnType<typeof setup>) => {
+        h.mouse('mousemove', 120 + i * 60, 200 + i * 20);
+        h.frame(16);
+      }),
+      (h) => void h.mouse('mouseup', 420, 300),
+      ...Array.from({ length: 120 }, () => (h: ReturnType<typeof setup>) => h.frame(16)),
+    ];
+    const [a, b] = pair();
+    a.zoomTo(3);
+    b.zoomTo(3);
+    const expected = trace(a, steps);
+    expect(trace(b, steps)).toEqual(expected);
   });
 
-  test('is elastic past the maximum and settles about the cursor', () => {
+  test('a Safari trackpad pinch follows the gesture and stops at fit, centred', () => {
     const h = setup();
-    h.zoomTo(100, h.under(250, 200));
-    const max = h.scale();
-    const anchor = h.under(300, 220);
-    for (let i = 0; i < 8; i++) h.wheel(-120, 300, 220), h.frame(30);
-    expect(h.scale()).toBeGreaterThan(max * 1.05);
-    expect(h.scale()).toBeLessThan(max * Math.exp(1 / 2.2));
-    h.run(800);
-    expect(h.scale()).toBeCloseTo(max, 5);
-    expect(h.screenOf(anchor).x).toBeCloseTo(300, 1);
-    expect(h.screenOf(anchor).y).toBeCloseTo(220, 1);
-  });
-
-  test('catching a settle with the wheel continues from where it is', () => {
-    const h = setup();
-    for (let i = 0; i < 10; i++) h.wheel(120), h.frame(30);
-    h.run(190);
-    h.frame(16);
-    const mid = h.relative();
-    expect(mid).toBeLessThan(0.999);
-    h.wheel(2, 250, 200, { ctrlKey: true });
-    h.frame(16);
-    expect(Math.abs(h.relative() - mid)).toBeLessThan(0.03);
-    h.run(800);
-    h.expectHome();
-  });
-
-  test('reversing out of a stretch responds immediately', () => {
-    const h = setup();
-    for (let i = 0; i < 30; i++) h.wheel(120), h.frame(30);
-    h.frame(120);
-    const stretched = h.relative();
-    h.wheel(-120);
-    h.frame(120);
-    expect(h.relative() / stretched).toBeGreaterThan(1.04);
-  });
-
-  test('reads ctrl+wheel as a trackpad pinch', () => {
-    const h = setup();
-    h.wheel(-20, 250, 200, { ctrlKey: true });
-    h.run(300);
-    expect(h.relative()).toBeCloseTo(Math.exp(0.2), 3);
-  });
-
-  test('releases early on an inertial tail and ignores the rest of it', () => {
-    const h = setup();
-    const deltas = [90, 90, 90, 80, 70, 61, 53, 46, 40, 35, 30, 26];
-    for (const delta of deltas) h.wheel(delta), h.frame(16);
-    // The tail keeps arriving, yet the view is already on its way home.
-    let previous = h.relative();
-    let lowest = previous;
-    for (let delta = 22; delta > 1; delta *= 0.92) {
-      h.wheel(delta);
+    h.zoomTo(4, h.under(80, 80));
+    expect(h.gesture('gesturestart', 1, 400, 300).defaultPrevented).toBe(true);
+    let scale = h.relative();
+    for (let i = 1; i <= 40; i++) {
+      h.gesture('gesturechange', 1 - i * 0.022, 400, 300);
       h.frame(16);
-      expect(h.relative()).toBeGreaterThanOrEqual(previous - 1e-9);
-      previous = h.relative();
+      expect(h.relative()).toBeGreaterThanOrEqual(1 - 1e-4);
+      expect(h.relative()).toBeLessThanOrEqual(scale + 1e-4);
+      scale = h.relative();
     }
-    expect(lowest).toBeLessThan(0.99);
-    h.run(400);
-    h.expectHome();
-    // A fresh push is obeyed.
-    h.run(300);
-    for (let i = 0; i < 3; i++) h.wheel(90), h.frame(30);
-    expect(h.relative()).toBeLessThan(0.99);
-  });
-
-  test('wheel during a mouse drag zooms and leaves the drag working', () => {
-    const h = setup();
-    h.zoomTo(2);
-    h.mouse('mousedown', 250, 200);
-    // Past the hold-to-home tolerance, so the drag is under way.
-    h.mouse('mousemove', 270, 200);
-    h.frame();
-    const before = h.scale();
-    h.wheel(-120, 270, 200);
-    h.frame();
-    expect(h.scale()).toBeGreaterThan(before);
-    const held = h.under(270, 200);
-    h.mouse('mousemove', 280, 210);
-    h.frame();
-    expect(h.screenOf(held).x).toBeCloseTo(280, 3);
-    expect(h.screenOf(held).y).toBeCloseTo(210, 3);
-  });
-
-  test('a Safari trackpad pinch follows the gesture and settles when it ends', () => {
-    const h = setup();
-    expect(h.gesture('gesturestart', 1).defaultPrevented).toBe(true);
-    h.gesture('gesturechange', 0.4);
-    h.run(1000);
-    expect(h.relative()).toBeLessThan(0.75);
-    h.gesture('gestureend', 0.4);
-    h.run(400);
-    h.expectHome();
+    h.gesture('gestureend', 0.12);
+    h.run(800);
+    h.expectHome(3);
+    h.gesture('gesturestart', 1);
+    h.gesture('gesturechange', 2);
+    h.frame(16);
+    expect(h.relative()).toBeCloseTo(2, 3);
   });
 
   test('Safari gesture events are ignored while fingers are on a touch screen', () => {
     const h = setup();
-    h.touch('touchstart', [[1, 200, 200]]);
+    h.touch('touchstart', [[1, 100, 200], [2, 400, 200]]);
     h.gesture('gesturestart', 1);
-    h.gesture('gesturechange', 0.3);
-    h.frame();
+    h.gesture('gesturechange', 3);
+    h.frame(16);
     expect(h.relative()).toBeCloseTo(1, 4);
   });
 });
+
+/** Pinch the middle of the view down to `ratio` of the starting finger spread. */
+function pinchOut(h: ReturnType<typeof setup>, ratio = 0.2) {
+  h.touch('touchstart', [[1, 100, 200], [2, 400, 200]]);
+  h.touch('touchmove', [[1, 250 - 150 * ratio, 200], [2, 250 + 150 * ratio, 200]]);
+  h.frame();
+}
 
 describe('touch', () => {
   function pinchOut(h: ReturnType<typeof setup>) {
@@ -538,19 +510,19 @@ describe('touch', () => {
   });
 });
 
-describe('dragging', () => {
+describe('dragging with a finger', () => {
   test('rubber bands past an edge and returns without a fling', () => {
     const h = setup();
     h.zoomTo(3);
     const held = h.under(250, 200);
-    h.mouse('mousedown', 10, 200);
-    h.mouse('mousemove', 3010, 200);
+    h.touch('touchstart', [[1, 10, 200]]);
+    h.touch('touchmove', [[1, 3010, 200]]);
     h.frame();
-    const stretch = -h.screenOf({ x: 0, y: 0 }).x * -1;
+    const stretch = h.screenOf({ x: 0, y: 0 }).x;
     expect(stretch).toBeGreaterThan(0);
     expect(stretch).toBeLessThan(WIDTH * 0.35);
     h.run(200);
-    h.mouse('mouseup', 3010, 200);
+    h.touch('touchend', []);
     h.run(1500);
     expect(h.screenOf({ x: 0, y: 0 }).x).toBeCloseTo(0, 0);
     expect(h.screenOf(held).x).toBeGreaterThan(250);
@@ -560,13 +532,13 @@ describe('dragging', () => {
   test('a flick glides and comes to rest inside the bounds', () => {
     const h = setup();
     h.zoomTo(3);
-    h.mouse('mousedown', 100, 200);
+    h.touch('touchstart', [[1, 100, 200]]);
     for (let x = 120; x <= 220; x += 20) {
       clock += 16;
-      h.mouse('mousemove', x, 200);
+      h.touch('touchmove', [[1, x, 200]]);
     }
     const released = h.centre().x;
-    h.mouse('mouseup', 220, 200);
+    h.touch('touchend', []);
     h.frame();
     expect(h.runtime.panMomentumActive).toBe(true);
     h.run(3000);
@@ -585,29 +557,42 @@ describe('dragging', () => {
     expect(h.centre()).toEqual(before);
   });
 
+  test('a click which stops a touch settle still lets the view come home', () => {
+    const h = setup();
+    pinchOut(h);
+    h.touch('touchend', []);
+    h.frame(40);
+    expect(h.relative()).toBeLessThan(0.999);
+    clock += 2000;
+    h.mouse('mousedown', 100, 100);
+    h.mouse('mouseup', 100, 100);
+    h.run(800);
+    h.expectHome(3);
+  });
+
   test('vertical drag is locked at minimum zoom when asked', () => {
     const h = setup({ config: { elasticZoom: { lockVerticalPanAtMinimum: true } } });
-    h.mouse('mousedown', 250, 200);
-    h.mouse('mousemove', 320, 290);
+    h.touch('touchstart', [[1, 250, 200]]);
+    h.touch('touchmove', [[1, 320, 290]]);
     h.frame();
     expect(h.centre().x).toBeLessThan(h.home().x);
     expect(h.centre().y).toBeCloseTo(h.home().y, 6);
-    h.mouse('mouseup', 320, 290);
+    h.touch('touchend', []);
     h.run(2000);
     h.expectHome(3);
     h.zoomTo(2);
     const y = h.centre().y;
-    h.mouse('mousedown', 250, 200);
-    h.mouse('mousemove', 250, 250);
+    h.touch('touchstart', [[1, 250, 200]]);
+    h.touch('touchmove', [[1, 250, 250]]);
     h.frame();
     expect(h.centre().y).toBeLessThan(y);
   });
 });
 
 describe('other camera controls', () => {
-  test('zoom buttons stop hard at fit and cancel a stretched wheel', () => {
+  test('zoom buttons stop hard at fit and cancel a stretched touch', () => {
     const h = setup();
-    for (let i = 0; i < 8; i++) h.wheel(120), h.frame(30);
+    pinchOut(h);
     h.runtime.world.zoomOut();
     h.run(3000);
     h.expectHome(3);
@@ -618,8 +603,7 @@ describe('other camera controls', () => {
 
   test('a button pressed below fit cannot come to rest below fit', () => {
     const h = setup();
-    h.gesture('gesturestart', 1);
-    h.gesture('gesturechange', 0.3);
+    pinchOut(h);
     h.runtime.world.zoomTo(0.95);
     h.run(3000);
     expect(h.relative()).toBeGreaterThanOrEqual(1 - 1e-4);
@@ -701,9 +685,11 @@ describe('other camera controls', () => {
     expect(h.relative()).toBeCloseTo(0.5, 3);
   });
 
-  test('resizing mid-gesture leaves a valid view', () => {
+  test('resizing during a settle leaves a valid view', () => {
     const h = setup();
-    for (let i = 0; i < 8; i++) h.wheel(120), h.frame(30);
+    pinchOut(h);
+    h.touch('touchend', []);
+    h.frame(40);
     h.element.getBoundingClientRect = () => ({ x: 30, y: 40, left: 30, top: 40, width: 400, height: 500 }) as DOMRect;
     h.element.width = 400;
     h.element.height = 500;
@@ -735,7 +721,6 @@ describe('other camera controls', () => {
     h.runtime.world.resize(0, 0);
     h.runtime.setHomePosition({ x: 0, y: 0, width: 0, height: 0 });
     const before = Array.from(h.runtime.target);
-    h.wheel(120);
     h.touch('touchstart', [[1, 100, 200], [2, 400, 200]]);
     h.touch('touchmove', [[1, 220, 200], [2, 280, 200]]);
     h.touch('touchend', []);
@@ -755,15 +740,6 @@ describe('other camera controls', () => {
 describe('reduced motion', () => {
   const reduced = { config: { elasticZoom: { reducedMotion: true } } };
 
-  test('a wheel stops at the limit with nothing to animate back', () => {
-    const h = setup(reduced);
-    for (let i = 0; i < 8; i++) {
-      h.wheel(120);
-      h.frame(30);
-      expect(h.relative()).toBeCloseTo(1, 4);
-    }
-  });
-
   test('a pinch follows the fingers and snaps home on release', () => {
     const h = setup(reduced);
     h.touch('touchstart', [[1, 100, 200], [2, 400, 200]]);
@@ -778,9 +754,9 @@ describe('reduced motion', () => {
   test('follows the media query', () => {
     window.matchMedia = ((query: string) => ({ matches: query.includes('reduce') })) as any;
     const h = setup();
-    h.wheel(120);
-    h.frame(30);
-    expect(h.relative()).toBeCloseTo(1, 4);
+    pinchOut(h);
+    h.touch('touchend', []);
+    h.expectHome();
     delete (window as any).matchMedia;
   });
 });

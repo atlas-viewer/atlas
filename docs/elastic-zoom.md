@@ -14,43 +14,40 @@ React presets take the same `controllerConfig`. Run `pnpm demo:zoom` to compare 
 
 ## Behaviour
 
+Wheel, trackpad and mouse keep the controller's usual curves, momentum and hard limits. Zooming never passes fit or
+the maximum. The one change:
+
+- Zooming out walks the content back to centre, starting `wheelRecenterRange` above fit (twice fit by default), so it
+  arrives at fit centred. Farther in, wheel zoom is identical to the default controller. "Fit" is the home view,
+  including `homePaddingPx`.
+- Safari on macOS reports a trackpad pinch as gesture events, which the default controller ignores. With this option
+  the pinch zooms the viewer, with the same limits and centring.
+
+Touch is elastic:
+
 - Past either scale limit, the shown scale is `limit * exp(excess / (1 + resistance * |excess|))`, where `excess`
   is the log of the requested scale over the limit.
-- Below fit, content eases back to centre (smoothstep over `recenterRange`). "Fit" is the home view, including
-  `homePaddingPx`. Recentring applies when `maxUnderZoom` is 1.
+- Below fit, content eases back to centre (smoothstep over `recenterRange`).
 - Letting go settles to fit or to the maximum: exponential ease-out over `settleDuration`, log-space scale.
-- Touch and mouse drags rubber band past edges; a flick glides and springs back.
-- Wheel and trackpad input stays hard against the edges and is elastic only in scale.
+- Drags rubber band past edges; a flick glides and springs back. A finger left after a pinch becomes a drag once it
+  moves 12 px.
 
-## End of input
-
-| Input | Release |
-| --- | --- |
-| Touch | Fingers lift. A finger left after a pinch becomes a drag once it moves 12 px. |
-| Safari trackpad pinch | `gestureend` |
-| Wheel, ctrl+wheel pinch | `wheelReleaseDelay` (180 ms) without events |
-| Inertial trackpad scroll | Earlier: once past a limit, a dense, shrinking run of deltas is treated as the tail and ignored |
-
-A browser sends nothing while fingers rest still on a trackpad, so in Chrome and Firefox a pinch held motionless past
-a limit settles after the quiet period. Continuing the pinch picks up from there without a jump. Likewise a scroll
-that is deliberately slowed past a limit can be mistaken for an inertial tail; speeding up again resumes it.
+Recentring applies when `maxUnderZoom` is 1.
 
 ## Options
 
-| Option | Default | |
-| --- | --- | --- |
-| `resistance` | 2.2 | Higher is firmer. |
-| `recenter` | `true` | |
-| `recenterRange` | 0.18 | Fraction below fit. |
-| `settleDuration` | 250 | ms |
-| `wheelReleaseDelay` | 180 | ms |
-| `pinchWheelSensitivity` | 0.01 | Log scale per pixel of ctrl+wheel. |
-| `lockVerticalPanAtMinimum` | `false` | |
-| `edgeResistance` | 0.35 | Rubber band reach as a fraction of the view. |
-| `reducedMotion` | media query | |
+| Option | Default | Applies to | |
+| --- | --- | --- | --- |
+| `recenter` | `true` | all | |
+| `wheelRecenterRange` | 1 | wheel, trackpad | Fraction above fit. |
+| `resistance` | 2.2 | touch | Higher is firmer. |
+| `recenterRange` | 0.18 | touch | Fraction below fit. |
+| `settleDuration` | 250 | touch | ms |
+| `lockVerticalPanAtMinimum` | `false` | touch | |
+| `edgeResistance` | 0.35 | touch | Rubber band reach as a fraction of the view. |
+| `reducedMotion` | media query | touch | |
 
-With reduced motion, wheels stop at the limits, there is no glide or momentum, and a stretched touch gesture snaps
-back on release.
+With reduced motion there is no glide or momentum from a finger, and a stretched touch gesture snaps back on release.
 
 ## Not covered
 

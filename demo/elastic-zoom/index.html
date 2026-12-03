@@ -43,7 +43,7 @@
     <div id="panel">
       <div class="row">
         <button class="grow" id="mode-current" aria-pressed="false">Current</button>
-        <button class="grow" id="mode-elastic" aria-pressed="true">New (elastic)</button>
+        <button class="grow" id="mode-elastic" aria-pressed="true">New</button>
         <button id="toggle" aria-expanded="true" aria-controls="panel">Hide</button>
       </div>
       <div class="row">
@@ -62,16 +62,14 @@
           <button class="grow" id="rotate">Rotate</button>
         </div>
         <fieldset id="tuning">
-          <label>Resistance <span id="resistance-value"></span>
+          <label>Touch: resistance <span id="resistance-value"></span>
             <input id="resistance" type="range" min="0" max="8" step="0.1" /></label>
-          <label>Recentre range <span id="recenterRange-value"></span>
+          <label>Touch: recentre range <span id="recenterRange-value"></span>
             <input id="recenterRange" type="range" min="0.02" max="0.5" step="0.01" /></label>
-          <label>Settle duration <span id="settleDuration-value"></span>
+          <label>Touch: settle duration <span id="settleDuration-value"></span>
             <input id="settleDuration" type="range" min="0" max="1200" step="10" /></label>
-          <label>Wheel release delay <span id="wheelReleaseDelay-value"></span>
-            <input id="wheelReleaseDelay" type="range" min="60" max="600" step="10" /></label>
-          <label>Trackpad pinch gain <span id="pinchWheelSensitivity-value"></span>
-            <input id="pinchWheelSensitivity" type="range" min="0.002" max="0.03" step="0.001" /></label>
+          <label>Wheel/trackpad: start centring <span id="wheelRecenterRange-value"></span>
+            <input id="wheelRecenterRange" type="range" min="0.1" max="3" step="0.1" /></label>
           <label><input id="recenter" type="checkbox" /> Recentre below fit</label>
           <label><input id="lockVerticalPanAtMinimum" type="checkbox" /> Lock vertical drag at fit</label>
           <label><input id="reducedMotion" type="checkbox" /> Force reduced motion</label>
@@ -83,7 +81,7 @@
           <input class="grow" id="url" type="url" placeholder="…/info.json" aria-label="IIIF info.json URL" />
           <button>Open</button>
         </form>
-        <div class="hint">Zoom out past fit with a wheel, a trackpad pinch or two fingers, then let go. Drag past an edge.</div>
+        <div class="hint">Wheel or trackpad: zoom out from an off-centre spot. Touch: pinch past fit and let go, or drag past an edge.</div>
       </div>
     </div>
     <div id="status" role="status"></div>

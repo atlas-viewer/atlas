@@ -6,10 +6,8 @@ import {
   rubberBand,
   settleEase,
   stepMomentumAxis,
-  stepRawScale,
   unresistScale,
   unrubberBand,
-  WheelTail,
 } from '../../modules/popmotion-controller/elastic-zoom-math';
 
 describe('elastic zoom maths', () => {
@@ -45,22 +43,7 @@ describe('elastic zoom maths', () => {
     expect(unresistScale(0.2, 0.25, 1, 0)).toBeCloseTo(0.2, 12);
   });
 
-  test('wheel steps are resisted going out and 1:1 coming back', () => {
-    let raw = 0.25;
-    for (let i = 0; i < 10; i++) raw = stepRawScale(raw, 0.9, 0.25, 1, 2.2);
-    const shown = resistScale(raw, 0.25, 1, 2.2);
-    expect(shown).toBeGreaterThan(0.25 * 0.9 ** 10);
-    const back = resistScale(stepRawScale(raw, 1 / 0.9, 0.25, 1, 2.2), 0.25, 1, 2.2);
-    expect(back).toBeCloseTo(shown / 0.9, 12);
-    // Crossing back into range is continuous.
-    expect(stepRawScale(raw, 2, 0.25, 1, 2.2)).toBeCloseTo(shown * 2, 12);
-  });
 
-  test('wheel steps cannot wind the requested scale away without bound', () => {
-    let raw = 0.25;
-    for (let i = 0; i < 500; i++) raw = stepRawScale(raw, 0.9, 0.25, 1, 2.2);
-    expect(raw).toBeCloseTo(0.25 * Math.exp(-3), 12);
-  });
 
   test('rubber band approaches its reach and inverts', () => {
     expect(rubberBand(5, 0, 10, 100)).toBe(5);
@@ -111,42 +94,3 @@ describe('elastic zoom maths', () => {
   });
 });
 
-describe('wheel inertial tail', () => {
-  function feed(deltas: number[], gap = 16) {
-    const tail = new WheelTail();
-    deltas.forEach((delta, i) => tail.record(delta, i * gap));
-    return tail;
-  }
-
-  test('recognises a dense decaying run', () => {
-    expect(feed([60, 50, 41, 34, 28, 23, 19, 16, 13]).isDecaying()).toBe(true);
-  });
-
-  test('ignores notches, slow notches, steady and accelerating scrolling', () => {
-    expect(feed([100, 100, 100, 100, 100, 100, 100, 100, 100]).isDecaying()).toBe(false);
-    expect(feed([60, 50, 41, 34, 28, 23, 19, 16, 13], 90).isDecaying()).toBe(false);
-    expect(feed([10, 11, 10, 12, 11, 10, 11, 12, 10]).isDecaying()).toBe(false);
-    expect(feed([2, 4, 8, 14, 20, 28, 36, 44, 50]).isDecaying()).toBe(false);
-  });
-
-  test('swallows the rest of a tail until the user pushes again', () => {
-    const deltas = [60, 50, 41, 34, 28, 23, 19, 16];
-    const tail = feed(deltas);
-    tail.swallow();
-    const end = (deltas.length - 1) * 16;
-    expect(tail.swallows(13, end + 16, 180)).toBe(true);
-    // One merged event is not a new push.
-    expect(tail.swallows(40, end + 32, 180)).toBe(true);
-    expect(tail.swallows(10, end + 48, 180)).toBe(true);
-    expect(tail.swallows(40, end + 64, 180)).toBe(true);
-    expect(tail.swallows(60, end + 80, 180)).toBe(false);
-  });
-
-  test('a pause or a change of direction ends the tail', () => {
-    for (const [delta, delay] of [[10, 400], [-10, 16]] as const) {
-      const tail = feed([60, 50, 41, 34, 28, 23, 19, 16]);
-      tail.swallow();
-      expect(tail.swallows(delta, 7 * 16 + delay, 180)).toBe(false);
-    }
-  });
-});
