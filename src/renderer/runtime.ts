@@ -141,8 +141,9 @@ export class Runtime {
   panMomentumActive = false;
 
   /**
-   * Treat the padded home fit as the minimum zoom. Set by the popmotion controller when
-   * elastic zoom is on, so every constraint agrees on where zooming out comes to rest.
+   * Treat a padded fit as the minimum zoom, see `getMinimumZoomTarget`. Set by the popmotion
+   * controller when elastic zoom is on, so every constraint agrees on where zooming out comes
+   * to rest, and a resize keeps a fitted view fitted.
    */
   fitMinZoomToHome = false;
 
@@ -442,13 +443,15 @@ export class Runtime {
       paddingPx?: number | { left?: number; right?: number; top?: number; bottom?: number };
       /** Fit for this view rotation, in degrees, instead of the current one. */
       rotation?: number;
+      /** Fit a canvas of this size in CSS pixels instead of the current one. */
+      size?: { width: number; height: number };
     } = {}
   ): { x: number; y: number; width: number; height: number } {
     const rotation = options.rotation ?? this.viewRotation;
     // Get actual canvas dimensions in CSS pixels
     const rendererPosition = this.getRendererScreenPosition();
-    const canvasWidth = rendererPosition?.width || this.width;
-    const canvasHeight = rendererPosition?.height || this.height;
+    const canvasWidth = options.size?.width || rendererPosition?.width || this.width;
+    const canvasHeight = options.size?.height || rendererPosition?.height || this.height;
 
     // Use provided padding or fall back to default homePaddingPx
     const paddingPx = options.paddingPx !== undefined ? options.paddingPx : this.homePaddingPx;
@@ -534,6 +537,50 @@ export class Runtime {
       result.y = y - result.height / 2;
     }
     return result;
+  }
+
+  /**
+   * The furthest out a view rests when `fitMinZoomToHome` is on: the home view, or the whole
+   * world where a custom home frames only part of it. `content` is what that view is fitted to.
+   */
+  getMinimumZoomTarget(options: { rotation?: number; size?: { width: number; height: number } } = {}) {
+    const home = this.getHomeTarget(options);
+    if (this.world.width > 0 && this.world.height > 0) {
+      const content = DnaFactory.singleBox(this.world.width, this.world.height);
+      const whole = this.getHomeTarget({ ...options, position: content });
+      // Both have the canvas's aspect ratio, so the wider one is further out.
+      if (whole.width > home.width * (1 + 1e-6)) return { target: whole, content };
+    }
+    return { target: home, content: this.homePosition };
+  }
+
+  /** Whether the view is sitting at home, or fully zoomed out, on a canvas of this size. */
+  private getRestingView(size: { width: number; height: number }) {
+    if (this.transitionManager.hasPending() || this.world.hasActiveZone()) return undefined;
+    const matches = (view: { x: number; y: number; width: number; height: number }) => {
+      const slack = Math.max(1, view.width * 0.005);
+      return (
+        Math.abs(this.target[3] - this.target[1] - view.width) <= slack &&
+        Math.abs((this.target[1] + this.target[3]) / 2 - view.x - view.width / 2) <= slack &&
+        Math.abs((this.target[2] + this.target[4]) / 2 - view.y - view.height / 2) <= slack
+      );
+    };
+    if (matches(this.getHomeTarget({ size }))) return 'home' as const;
+    if (matches(this.getMinimumZoomTarget({ size }).target)) return 'minimum' as const;
+    return undefined;
+  }
+
+  /** After a resize, put a resting view back, and never leave one further out than the minimum. */
+  private restoreRestingView(resting: 'home' | 'minimum' | undefined, size: { width: number; height: number }) {
+    if (this.world.hasActiveZone()) return;
+    const minimum = this.getMinimumZoomTarget({ size }).target;
+    let view = resting === 'home' ? this.getHomeTarget({ size }) : resting === 'minimum' ? minimum : undefined;
+    if (!view && this.target[3] - this.target[1] > minimum.width * this.options.maxUnderZoom * 1.001) view = minimum;
+    if (!view) return;
+    this.target[1] = view.x;
+    this.target[2] = view.y;
+    this.target[3] = view.x + view.width;
+    this.target[4] = view.y + view.height;
   }
 
   isViewportAtHome(
@@ -655,6 +702,7 @@ export class Runtime {
    */
   resize(fromWidth: number, toWidth: number, fromHeight: number, toHeight: number) {
     // Step 1. Do we need to calculate a new focal point?
+    const resting = this.fitMinZoomToHome ? this.getRestingView({ width: fromWidth, height: fromHeight }) : undefined;
 
     if (this.transitionManager.hasPending()) {
       this.transitionManager.stopTransition();
@@ -678,6 +726,7 @@ export class Runtime {
     this.target[4] = Math.round(y + height);
 
     this.renderer.resize(toWidth, toHeight);
+    if (this.fitMinZoomToHome) this.restoreRestingView(resting, { width: toWidth, height: toHeight });
     this.updateControllerPosition();
     this.pendingUpdate = true;
 
@@ -987,7 +1036,12 @@ export class Runtime {
     const widthScale = this.world.width / displayWidth;
     const heightScale = this.world.height / displayHeight;
 
-    const home = this.viewRotation || this.fitMinZoomToHome ? this.getHomeTarget() : undefined;
+    const home =
+      this.fitMinZoomToHome && !this.world.hasActiveZone()
+        ? this.getMinimumZoomTarget().target
+        : this.viewRotation || this.fitMinZoomToHome
+          ? this.getHomeTarget()
+          : undefined;
     const minScale = home ? this.renderer.getScale(home.width, home.height) * this.options.maxUnderZoom :
       widthScale > heightScale
         ? (displayWidth * this.options.maxUnderZoom) / this.world.width

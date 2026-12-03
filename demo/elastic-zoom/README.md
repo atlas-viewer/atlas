@@ -18,14 +18,18 @@ anyone on that network can reach it.
 
 **Without a server:** `pnpm demo:zoom:build` writes `demo/elastic-zoom/dist/elastic-zoom.html`, which opens from disk.
 
-Query parameters: `?visibility=0.5` sets the visibility ratio (also a slider, applied to both modes: below 1, content
+The top of the panel switches the visibility ratio between 1 and 0.5 and picks a home position; both apply to both
+modes. A home which falls outside the pan limits, such as the left half, is pushed back inside them by the library's
+usual constraints.
+
+Query parameters: `?home=detail` (or `half`, `margin`) sets a custom home position, `?visibility=0.5` sets the visibility ratio (also a slider, applied to both modes: below 1, content
 can be dragged partly out of view), `?mode=current` starts on the current behaviour, `?image=<info.json URL>` opens another image.
 
 ## What to try
 
 | Input | Try | New behaviour |
 | --- | --- | --- |
-| Mouse wheel, trackpad scroll or pinch | Zoom in off-centre, then zoom out | Usual curve and hard stop; walks back to centre on the way to fit |
+| Mouse wheel, trackpad scroll or pinch | Zoom in on a corner, then out without moving; try again moving first | Usual curve and hard stop; out retraces in, and ends centred at fit |
 | Mouse drag | Drag and flick | Same as current |
 | Touch | Pinch out past fit, lift both | Resists, eases to centre, settles to fit |
 | Touch | Pinch, lift one finger, keep dragging | Zoom settles while the remaining finger drags |

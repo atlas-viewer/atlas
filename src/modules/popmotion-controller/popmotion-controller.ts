@@ -41,8 +41,8 @@ export type PopmotionControllerConfig = {
   enableWheel?: boolean;
   /**
    * Touch: zoom past a limit elastically, ease back to centre below fit and settle on release,
-   * with rubber band edges for drags. Wheel, trackpad and mouse keep their usual curves and
-   * only walk back to centre while zooming out. Pass an object to tune it; it is read live.
+   * with rubber band edges for drags. Wheel, trackpad and mouse keep their usual curves;
+   * zooming out retraces the path zooming in under the cursor would take. Pass an object to tune it; it is read live.
    * Off by default.
    * Not supported by the pdf-scroll-zone controller.
    */
@@ -171,11 +171,11 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
       let elasticPress = false;
       /** A click stopped elastic motion, which may need finishing when it lifts. */
       let interruptedElastic = false;
-      /** Zoom points sent by the wheel, so their zoom outs can be walked back to centre. */
-      const wheelPoints = new WeakSet<object>();
+      /** Zoom points sent by the wheel, with where the cursor was on screen. */
+      const wheelPoints = new WeakMap<object, { x: number; y: number }>();
       let gestureScale: number | undefined;
       /**
-       * A recentre which moves further than this, in pixels, gets its own gentler ease, while the
+       * A correction which moves further than this, in pixels, gets its own gentler ease, while the
        * zoom keeps its usual one. It only happens when content was left well off centre, as a low
        * visibility ratio allows.
        */
@@ -1062,7 +1062,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         if (elastic) {
           if (elastic.phase === 'pinch') return;
           point = { x: e.atlas.x, y: e.atlas.y };
-          wheelPoints.add(point);
+          wheelPoints.set(point, screenPoint(e.clientX, e.clientY));
         }
         runtime.world.zoomTo(
           // Generating a zoom from the wheel delta
@@ -1128,7 +1128,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         const plain = dna(runtime.getZoomedPosition(factor, { origin: runtime.viewerToWorld(point.x, point.y) }));
         let to = plain;
         let shift = 0;
-        if (factor > 1) ({ target: to, shift } = elastic.recentred(from, to));
+        if (factor > 1) ({ target: to, shift } = elastic.retraced(from, plain, point));
         runtime.transitionManager.stopTransition();
         if (shift > LARGE_RECENTRE_PX && !elastic.reducesMotion()) {
           runtime.target.set(plain);
@@ -1220,9 +1220,10 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             // A zoom pressed while stretched past a limit must not come to rest out there.
             const limited = elastic.limitZoom(pending.to, data.point);
             if (limited) pending.to = limited;
-            if (data.factor > 1 && data.point && wheelPoints.has(data.point)) {
+            const cursor = data.point && wheelPoints.get(data.point);
+            if (data.factor > 1 && cursor) {
               const plain = dna(pending.to);
-              const { target, shift } = elastic.recentred(runtime.target, plain);
+              const { target, shift } = elastic.retraced(runtime.target, plain, cursor);
               pending.to = target;
               if (shift > LARGE_RECENTRE_PX && !elastic.reducesMotion()) easeRecentre(pending, plain);
             }

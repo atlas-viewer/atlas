@@ -176,14 +176,14 @@ describe('wheel and trackpad keep the usual feel', () => {
     expect(trace(b, steps)).toEqual(trace(a, steps));
   });
 
-  test('zooming out far above fit is identical to the default controller', () => {
+  test('zooming out far above fit is identical to the default controller, wherever the cursor is', () => {
     const [a, b] = pair();
-    a.zoomTo(8, a.under(250, 200));
-    b.zoomTo(8, b.under(250, 200));
-    const steps = notches(10, 100, 330, 140);
+    a.zoomTo(4, a.under(250, 200));
+    b.zoomTo(4, b.under(250, 200));
+    const steps = notches(6, 100, 330, 140);
     const expected = trace(a, steps);
     expect(trace(b, steps)).toEqual(expected);
-    expect(b.relative()).toBeGreaterThan(2);
+    expect(b.relative()).toBeGreaterThan(2.5);
   });
 
   for (const shape of SHAPES) {
@@ -242,17 +242,6 @@ describe('wheel and trackpad keep the usual feel', () => {
     expect(trace(b, steps)).toEqual(expected);
   });
 
-  test('wheel recentring can start closer to fit', () => {
-    const h = setup({ world: SHAPES[1].world, config: { elasticZoom: { wheelRecenterRange: 0.2 } } });
-    const plain = setup({ world: SHAPES[1].world, config: {} });
-    for (const each of [h, plain]) {
-      each.zoomTo(5, each.under(40, 40));
-      for (const step of notches(14, 100, 470, 60)) step(each);
-      expect(each.relative()).toBeGreaterThan(1.25);
-    }
-    expect(h.centre().x).toBeCloseTo(plain.centre().x, 3);
-    expect(h.centre().y).toBeCloseTo(plain.centre().y, 3);
-  });
 
   test('a mouse drag and flick are identical to the default controller', () => {
     const steps: Array<(h: ReturnType<typeof setup>) => void> = [
@@ -299,6 +288,152 @@ describe('wheel and trackpad keep the usual feel', () => {
     h.gesture('gesturechange', 3);
     h.frame(16);
     expect(h.relative()).toBeCloseTo(1, 4);
+  });
+});
+
+/** Where the content point at the middle of the image sits on screen, against scale. */
+function walk(h: ReturnType<typeof setup>, deltaY: number, x: number, y: number, until: () => boolean) {
+  const path: Array<{ scale: number; x: number; y: number }> = [];
+  const note = () => path.push({ scale: h.scale(), x: h.centre().x, y: h.centre().y });
+  note();
+  for (let i = 0; i < 200 && !until(); i++) {
+    h.wheel(deltaY, x, y);
+    h.run(640);
+    note();
+  }
+  return path;
+}
+
+/** The distance on screen between a camera and a recorded path at the same scale. */
+function offPath(path: Array<{ scale: number; x: number; y: number }>, at: { scale: number; x: number; y: number }) {
+  const sorted = [...path].sort((a, b) => a.scale - b.scale);
+  const i = Math.max(1, sorted.findIndex((p) => p.scale >= at.scale));
+  const a = sorted[i - 1];
+  const b = sorted[i] ?? a;
+  // An anchored zoom is a straight line against the reciprocal of the scale.
+  const t = a.scale === b.scale ? 0 : Math.max(0, Math.min(1, (1 / at.scale - 1 / a.scale) / (1 / b.scale - 1 / a.scale)));
+  return Math.hypot(at.x - a.x - (b.x - a.x) * t, at.y - a.y - (b.y - a.y) * t) * at.scale;
+}
+
+const CORNERS = [
+  ['bottom right', 440, 360],
+  ['bottom left', 60, 360],
+  ['top right', 440, 40],
+  ['beside the image', 495, 200],
+] as const;
+
+describe('zooming out retraces zooming in', () => {
+  for (const shape of SHAPES) {
+    for (const [corner, x, y] of CORNERS) {
+      for (const visibilityRatio of [1, 0.5]) {
+        test(`${shape.name}, ${corner}, visibility ${visibilityRatio}`, () => {
+          const h = setup({ world: shape.world, runtimeOptions: { visibilityRatio } });
+          const max = h.runtime.getScaleLimits().maxScale;
+          const inwards = walk(h, -100, x, y, () => h.scale() >= max * 0.999);
+          const outwards = walk(h, 100, x, y, () => h.relative() <= 1.0005);
+          expect(inwards.length).toBeGreaterThan(5);
+          for (const sample of outwards) expect(offPath(inwards, sample)).toBeLessThan(6);
+          h.expectHome(3);
+        });
+      }
+    }
+  }
+
+  // Reaching an edge on one axis must not pull the other one towards the middle.
+  for (const shape of SHAPES) {
+    for (const [corner, x, y] of CORNERS) {
+      test(`${shape.name}, ${corner}: an axis stays under the cursor until its own edge arrives`, () => {
+        const h = setup({ world: shape.world });
+        const max = h.runtime.getScaleLimits().maxScale;
+        walk(h, -100, x, y, () => h.scale() >= max * 0.999);
+        const held = h.under(x, y);
+        const free = { x: true, y: true };
+        let checked = 0;
+        walk(h, 100, x, y, () => {
+          const near = h.screenOf({ x: 0, y: 0 });
+          const far = h.screenOf({ x: shape.world.width, y: shape.world.height });
+          // Free while the image still covers the view, with room to spare, along that axis.
+          free.x &&= near.x < -1 && far.x > WIDTH + 1;
+          free.y &&= near.y < -1 && far.y > HEIGHT + 1;
+          const now = h.screenOf(held);
+          if (free.x) expect(Math.abs(now.x - x)).toBeLessThan(2);
+          if (free.y) expect(Math.abs(now.y - y)).toBeLessThan(2);
+          if (free.x !== free.y) checked++;
+          return h.relative() <= 1.0005;
+        });
+        expect(checked).toBeGreaterThan(0);
+      });
+    }
+  }
+
+  test('a drag along one axis is only corrected along that axis', () => {
+    const h = setup();
+    const max = h.runtime.getScaleLimits().maxScale;
+    walk(h, -100, 250, 200, () => h.scale() >= max * 0.999);
+    h.mouse('mousedown', 250, 200);
+    h.mouse('mousemove', 250, 330);
+    h.frame(16);
+    clock += 500;
+    h.mouse('mouseup', 250, 330);
+    h.run(1500);
+    walk(h, 100, 250, 200, () => {
+      expect(Math.abs(h.centre().x - h.home().x) * h.scale()).toBeLessThan(2);
+      return h.relative() <= 1.0005;
+    });
+    h.expectHome(3);
+  });
+
+  // Away from the edges nothing nudges, however the view came to be where it is.
+  for (const visibilityRatio of [1, 0.5]) {
+    for (const [name, x, y] of [['near the middle', 270, 190], ['towards a corner', 380, 300], ['across the view', 120, 90]] as const) {
+      test(`the point ${name} stays under the cursor until an edge is near, visibility ratio ${visibilityRatio}`, () => {
+        const h = setup({ runtimeOptions: { visibilityRatio } });
+        const max = h.runtime.getScaleLimits().maxScale;
+        walk(h, -100, 400, 320, () => h.scale() >= max * 0.999);
+        // Move off the path the zoom came in on.
+        h.mouse('mousedown', 250, 200);
+        h.mouse('mousemove', 290, 230);
+        h.frame(16);
+        clock += 500;
+        h.mouse('mouseup', 290, 230);
+        h.run(1500);
+        const held = h.under(x, y);
+        const free = { x: true, y: true };
+        const limit = 1 + (1 - visibilityRatio);
+        let checked = 0;
+        walk(h, 100, x, y, () => {
+          const near = h.screenOf({ x: 0, y: 0 });
+          const far = h.screenOf({ x: 2000, y: 1400 });
+          const spare = { x: far.x - near.x > WIDTH * limit * 1.05, y: far.y - near.y > HEIGHT * limit * 1.05 };
+          // At a ratio of 1 an edge arriving ends it; lower ratios let edges come inside the view.
+          const margin = (1 - visibilityRatio) * WIDTH + 1;
+          free.x &&= spare.x && near.x < margin - 2 && far.x > WIDTH - margin + 2;
+          free.y &&= spare.y && near.y < (1 - visibilityRatio) * HEIGHT - 1 && far.y > visibilityRatio * HEIGHT + 1;
+          const now = h.screenOf(held);
+          if (free.x) expect(Math.abs(now.x - x)).toBeLessThan(2);
+          if (free.y) expect(Math.abs(now.y - y)).toBeLessThan(2);
+          if (free.x && free.y) checked++;
+          return h.relative() <= 1.0005;
+        });
+        expect(checked).toBeGreaterThan(5);
+        h.expectHome(3);
+      });
+    }
+  }
+
+  test('from somewhere else it closes steadily onto the path of the new cursor', () => {
+    const world = SHAPES[0].world;
+    const reference = setup({ world });
+    const max = reference.runtime.getScaleLimits().maxScale;
+    const path = walk(reference, -100, 60, 40, () => reference.scale() >= max * 0.999);
+    const h = setup({ world });
+    walk(h, -100, 440, 360, () => h.scale() >= max * 0.999);
+    const gaps = walk(h, 100, 60, 40, () => h.relative() <= 1.0005).map((sample) => offPath(path, sample));
+    expect(gaps[0]).toBeGreaterThan(100);
+    for (let i = 1; i < gaps.length; i++) expect(gaps[i]).toBeLessThanOrEqual(gaps[i - 1] + 3);
+    expect(gaps[Math.floor(gaps.length * 0.8)]).toBeLessThan(gaps[0] * 0.2);
+    expect(gaps[gaps.length - 1]).toBeLessThan(1);
+    h.expectHome(3);
   });
 });
 
@@ -837,5 +972,150 @@ describe.each([1, 0.75, 0.5, 0.25])('visibility ratio %s', (visibilityRatio) => 
     h.touch('touchend', []);
     h.run(800);
     h.expectHome(3);
+  });
+});
+
+describe('custom home positions', () => {
+  // The world is 2000 x 1400 in a 500 x 400 view, so the whole of it fits at 0.25.
+  const homes = [
+    { name: 'a detail', home: { x: 1200, y: 800, width: 600, height: 420 }, rest: { scale: 0.25, x: 1000, y: 700 } },
+    { name: 'one half', home: { x: 0, y: 0, width: 1000, height: 1400 }, rest: { scale: 0.25, x: 1000, y: 700 } },
+    { name: 'a wide margin', home: { x: -400, y: -300, width: 2800, height: 2000 }, rest: { scale: 500 / 2800, x: 1000, y: 700 } },
+    { name: 'a lopsided margin', home: { x: -1200, y: -300, width: 3600, height: 2000 }, rest: { scale: 500 / 3600, x: 600, y: 700 } },
+  ];
+
+  for (const { name, home, rest } of homes) {
+    function withHome() {
+      const h = setup();
+      h.runtime.setHomePosition(home);
+      h.runtime.goHome();
+      return h;
+    }
+    function expectRest(h: ReturnType<typeof setup>) {
+      expect(h.scale() / rest.scale).toBeCloseTo(1, 3);
+      expect(h.centre().x).toBeCloseTo(rest.x, 0);
+      expect(h.centre().y).toBeCloseTo(rest.y, 0);
+    }
+
+    test(`${name}: wheeling out comes to rest fully zoomed out, without reversing`, () => {
+      const h = withHome();
+      h.zoomTo(2, h.under(400, 300));
+      let previous = h.scale();
+      for (const step of notches(60, 100, 60, 60)) {
+        step(h);
+        expect(h.scale()).toBeLessThanOrEqual(previous * 1.001);
+        previous = h.scale();
+      }
+      h.run(1500);
+      expectRest(h);
+    });
+
+    test(`${name}: pinching out settles in the same place`, () => {
+      const h = withHome();
+      for (let i = 0; i < 3; i++) {
+        pinchOut(h);
+        h.touch('touchend', []);
+        h.run(800);
+      }
+      expectRest(h);
+    });
+
+    test(`${name}: going home ends where the default controller does`, () => {
+      const plain = setup({ config: {} });
+      const h = withHome();
+      plain.runtime.setHomePosition(home);
+      plain.runtime.goHome();
+      for (const each of [plain, h]) {
+        for (const step of notches(40, 100, 250, 200)) step(each);
+        each.runtime.world.goHome(true);
+        each.run(1500);
+      }
+      expect(h.scale() / plain.scale()).toBeCloseTo(1, 3);
+      expect(h.centre().x).toBeCloseTo(plain.centre().x, 0);
+      expect(h.centre().y).toBeCloseTo(plain.centre().y, 0);
+    });
+  }
+});
+
+function resizeTo(h: ReturnType<typeof setup>, width: number, height: number) {
+  const from = h.element.getBoundingClientRect();
+  h.element.getBoundingClientRect = () => ({ ...OFFSET, left: OFFSET.x, top: OFFSET.y, width, height }) as DOMRect;
+  h.element.width = width;
+  h.element.height = height;
+  h.runtime.resize(from.width, width, from.height, height);
+}
+
+describe('resizing the viewer', () => {
+  const sizes = [
+    [300, 400],
+    [900, 400],
+    [250, 200],
+    [1000, 800],
+    [400, 700],
+  ];
+  /** Scale relative to fitting the whole 2000 x 1400 world on a canvas of this size. */
+  const fitted = (h: ReturnType<typeof setup>, width: number, height: number) =>
+    h.scale() / Math.min(width / 2000, height / 1400);
+  function expectFitted(h: ReturnType<typeof setup>, width: number, height: number) {
+    expect(fitted(h, width, height)).toBeCloseTo(1, 2);
+    expect(h.centre().x).toBeCloseTo(1000, -1);
+    expect(h.centre().y).toBeCloseTo(700, -1);
+  }
+
+  for (const [width, height] of sizes) {
+    test(`a fitted view stays fitted at ${width} x ${height}`, () => {
+      const h = setup();
+      resizeTo(h, width, height);
+      h.run(100);
+      expectFitted(h, width, height);
+    });
+
+    test(`resizing to ${width} x ${height} while wheeling out never leaves the view further out than fit`, () => {
+      const h = setup();
+      h.zoomTo(1.6, h.under(60, 60));
+      for (const step of notches(4, 100, 240, 180)) step(h);
+      h.wheel(100, 240, 180);
+      h.frame(16);
+      resizeTo(h, width, height);
+      h.run(100);
+      expect(fitted(h, width, height)).toBeGreaterThanOrEqual(0.995);
+      for (const step of notches(40, 100, width * 0.8, height * 0.8)) step(h);
+      h.run(1500);
+      expectFitted(h, width, height);
+    });
+  }
+
+  test('repeated resizes do not drift', () => {
+    const h = setup();
+    for (let i = 0; i < 20; i++) {
+      const [width, height] = sizes[i % sizes.length];
+      resizeTo(h, width, height);
+      h.frame(16);
+    }
+    resizeTo(h, WIDTH, HEIGHT);
+    h.run(100);
+    expectFitted(h, WIDTH, HEIGHT);
+  });
+
+  test('a zoomed view is resized as the default controller does it', () => {
+    const [a, b] = pair();
+    for (const h of [a, b]) {
+      h.zoomTo(3, h.under(100, 100));
+      resizeTo(h, 900, 400);
+      h.run(100);
+    }
+    expect(Array.from(b.runtime.target)).toEqual(Array.from(a.runtime.target));
+  });
+
+  test('a view at a custom home stays there', () => {
+    const h = setup();
+    h.runtime.setHomePosition({ x: 1200, y: 800, width: 600, height: 420 });
+    h.runtime.goHome();
+    resizeTo(h, 900, 400);
+    h.run(100);
+    const target = h.runtime.getHomeTarget();
+    expect(h.scale() / (900 / target.width)).toBeCloseTo(1, 2);
+    expect(h.centre().x).toBeCloseTo(1500, -1);
+    expect(h.centre().y).toBeCloseTo(1010, -1);
   });
 });

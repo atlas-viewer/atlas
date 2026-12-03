@@ -53,6 +53,16 @@
         </div>
         <strong id="mode-label"></strong>
       </div>
+      <div class="row">
+        <button id="vis-1" type="button" aria-pressed="true">Visibility 1</button>
+        <button id="vis-half" type="button" aria-pressed="false">0.5</button>
+        <select class="grow" id="home-position" aria-label="Home position">
+          <option value="whole">Home: whole image</option>
+          <option value="detail">Home: a detail</option>
+          <option value="half">Home: left half</option>
+          <option value="margin">Home: wide margin</option>
+        </select>
+      </div>
       <div class="extra">
         <canvas id="graph" width="600" height="112" role="img" aria-label="Recent scale relative to fit"></canvas>
         <div class="row">
@@ -61,7 +71,7 @@
           <button class="grow" id="home">Fit</button>
           <button class="grow" id="rotate">Rotate</button>
         </div>
-        <label>Visibility ratio (both modes) <span id="visibility-value"></span>
+        <label>Visibility ratio, fine <span id="visibility-value"></span>
           <input id="visibility" type="range" min="0.1" max="1" step="0.05" /></label>
         <fieldset id="tuning">
           <label>Touch: resistance <span id="resistance-value"></span>
@@ -70,8 +80,6 @@
             <input id="recenterRange" type="range" min="0.02" max="0.5" step="0.01" /></label>
           <label>Touch: settle duration <span id="settleDuration-value"></span>
             <input id="settleDuration" type="range" min="0" max="1200" step="10" /></label>
-          <label>Wheel/trackpad: start centring <span id="wheelRecenterRange-value"></span>
-            <input id="wheelRecenterRange" type="range" min="0.1" max="3" step="0.1" /></label>
           <label><input id="recenter" type="checkbox" /> Recentre below fit</label>
           <label><input id="lockVerticalPanAtMinimum" type="checkbox" /> Lock vertical drag at fit</label>
           <label><input id="reducedMotion" type="checkbox" /> Force reduced motion</label>
@@ -83,7 +91,7 @@
           <input class="grow" id="url" type="url" placeholder="…/info.json" aria-label="IIIF info.json URL" />
           <button>Open</button>
         </form>
-        <div class="hint">Wheel or trackpad: zoom out from an off-centre spot. Touch: pinch past fit and let go, or drag past an edge.</div>
+        <div class="hint">Wheel or trackpad: zoom in on a corner, then out without moving. Touch: pinch past fit and let go, or drag past an edge.</div>
       </div>
     </div>
     <div id="status" role="status"></div>

@@ -17,9 +17,12 @@ React presets take the same `controllerConfig`. Run `pnpm demo:zoom` to compare 
 Wheel, trackpad and mouse keep the controller's usual curves, momentum and hard limits. Zooming never passes fit or
 the maximum. The one change:
 
-- Zooming out walks the content back to centre, starting `wheelRecenterRange` above fit (twice fit by default), so it
-  arrives at fit centred. Farther in, wheel zoom is identical to the default controller. "Fit" is the home view,
-  including `homePaddingPx`.
+- Zooming in is identical to the default controller. Zooming out is too while the content still fills the view: the
+  point under the cursor stays there until an edge arrives. Each axis is decided separately.
+- Once the content no longer fills the view along an axis, that axis follows the path that zooming in from fit, with
+  the cursor where it is now, would take. So in and out over one spot retrace each other, ending centred at fit.
+  Any distance still off that path shrinks evenly with the scale. "Fit" is the home view, including `homePaddingPx`.
+- With a `visibilityRatio` below 1, content can sit further off, so joining the path starts that much sooner.
 - Safari on macOS reports a trackpad pinch as gesture events, which the default controller ignores. With this option
   the pinch zooms the viewer, with the same limits and centring.
 
@@ -34,6 +37,13 @@ Touch is elastic:
 
 Recentring applies when `maxUnderZoom` is 1.
 
+With a custom home position, "fit" above means the furthest out of the home view and the whole world: a home which
+frames a detail can still be zoomed out from, and a home with a margin around the world is where zooming out rests.
+Going home still goes to the custom position.
+
+On resize, a view resting at home or fully zoomed out stays there, and no view is left further out than the minimum.
+A zoomed view is resized as without this option.
+
 A `visibilityRatio` below 1 is respected while panning, by finger or mouse. Zooming out to fit still brings the content
 back to centre, and a large correction is eased over 350 ms rather than taken in one wheel step.
 
@@ -42,7 +52,6 @@ back to centre, and a large correction is eased over 350 ms rather than taken in
 | Option | Default | Applies to | |
 | --- | --- | --- | --- |
 | `recenter` | `true` | all | |
-| `wheelRecenterRange` | 1 | wheel, trackpad | Fraction above fit. |
 | `resistance` | 2.2 | touch | Higher is firmer. |
 | `recenterRange` | 0.18 | touch | Fraction below fit. |
 | `settleDuration` | 250 | touch | ms |

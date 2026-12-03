@@ -8,7 +8,8 @@
  * - Drags rubber band at the edges and spring back.
  *
  * Wheel, trackpad and mouse keep the controller's usual curves and hard limits. The one
- * addition is that zooming out walks the content back to centre on its way to fit.
+ * change is that zooming out retraces the path zooming in under the cursor would take, which
+ * ends centred at fit.
  *
  * Direct manipulation keeps an unconstrained camera and derives the visible one from it
  * with `present`, so the result depends on where the input is now, not on how it got there.
@@ -25,7 +26,6 @@ import {
   resistScale,
   rubberBand,
   settleEase,
-  smoothstep,
   stepMomentumAxis,
   unresistScale,
   unrubberBand,
@@ -40,11 +40,6 @@ export type ElasticZoomOptions = {
   recenterRange?: number;
   /** Duration of the return to fit or to the maximum, in ms. Default 250. */
   settleDuration?: number;
-  /**
-   * Wheel and trackpad: how far above fit zooming out starts walking the content back to
-   * centre, as a fraction of fit. 1 starts at twice fit. Default 1.
-   */
-  wheelRecenterRange?: number;
   /** Keep drags horizontal while at minimum zoom. Default false. */
   lockVerticalPanAtMinimum?: boolean;
   /** Edge rubber band reach as a fraction of the viewport. Default 0.35. */
@@ -58,7 +53,6 @@ export const defaultElasticZoomOptions: Required<Omit<ElasticZoomOptions, 'reduc
   recenter: true,
   recenterRange: 0.18,
   settleDuration: 250,
-  wheelRecenterRange: 1,
   lockVerticalPanAtMinimum: false,
   edgeResistance: 0.35,
 };
@@ -110,7 +104,8 @@ const HANDOFF_SLOP_PX = 12;
 const VELOCITY_WINDOW_MS = 80;
 const VELOCITY_REST_MS = 60;
 const MIN_FLING_PX_PER_S = 80;
-const MAX_GLIDE_MS = 200;
+/** How close to the path zooming in would take, in pixels, a view counts as being on it. */
+const ON_PATH_PX = 12;
 
 export type ElasticZoomSettings = {
   options: ElasticZoomOptions | (() => ElasticZoomOptions);
@@ -223,8 +218,9 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
 
   function fit(rotation: number): Camera & { region: Point } {
     const zone = activeZone();
-    const content = zone ? zone.points : runtime.homePosition;
-    const home = runtime.getHomeTarget({ rotation, position: zone?.points });
+    const { target: home, content } = zone
+      ? { target: runtime.getHomeTarget({ rotation, position: zone.points }), content: zone.points }
+      : runtime.getMinimumZoomTarget({ rotation });
     const view = viewSize();
     return {
       x: home.x + home.width / 2,
@@ -641,42 +637,111 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
   // zoom out changes, so that it arrives at fit already centred.
 
   /**
-   * Given where a zoom out is heading, take out part of its distance from centre: none at
-   * `wheelRecenterRange` above fit, all of it at fit. The share removed by a step depends
-   * only on the scales it joins, so the size of the steps does not matter. `shift` is
-   * how far that moved the target, in screen pixels.
+   * Where zooming in from fit, with the cursor held at `point`, would be at this scale:
+   * anchored there and kept inside the pan limits all the way in.
    */
-  function recentred(from: Strand, to: Strand): { target: Strand; shift: number } {
+  function pathFromFit(point: Point, scale: number, rotation: number): Camera {
+    const home = fit(rotation);
+    let camera: Camera = { x: home.x, y: home.y, scale: home.scale, rotation };
+    const distance = Math.log(scale / home.scale);
+    if (!(distance > 0)) return camera;
+    // Limits are applied as the view grows, so walk the path. Steps are finer than a wheel notch.
+    const steps = Math.min(400, Math.ceil(distance / 0.02));
+    const ratio = Math.exp(distance / steps);
+    for (let i = 0; i < steps; i++) {
+      const anchor = toWorld(camera, point);
+      camera = constrain(keep({ ...camera, scale: camera.scale * ratio }, anchor, point), 'hard');
+    }
+    return camera;
+  }
+
+  /** The size of what the pan limits apply to, along the view's axes, in world units. */
+  function boundedSize(rotation: number): Point {
+    const zone = activeZone();
+    const width = zone ? zone.points[3] - zone.points[1] : runtime.world.width;
+    const height = zone ? zone.points[4] - zone.points[2] : runtime.world.height;
+    const angle = (rotation * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(angle));
+    const sin = Math.abs(Math.sin(angle));
+    return { x: width * cos + height * sin, y: width * sin + height * cos };
+  }
+
+  /**
+   * Adjust where a zoom out under the cursor is heading. Each of the view's axes is decided on
+   * its own. While the content still fills the view along an axis, the zoom is left alone, so
+   * the point under the cursor stays there until an edge arrives. Once it no longer fills the
+   * view, that axis joins the path zooming in from fit with the cursor here would have taken,
+   * so in and out retrace each other and end centred. Any distance still off that path shrinks
+   * evenly with the scale and is gone at fit. A low visibility ratio lets content sit further
+   * off, so joining starts that much sooner. `shift` is how much of that distance this step
+   * removed, in screen pixels.
+   */
+  function retraced(from: Strand, to: Strand, point: Point): { target: Strand; shift: number } {
     const unchanged = { target: to, shift: 0 };
     if (!recenters() || !hasFit()) return unchanged;
-    const scaleOf = (target: Strand) => runtime.renderer.getScale(target[3] - target[1], target[4] - target[2]);
-    const next: Camera = {
-      x: (to[1] + to[3]) / 2,
-      y: (to[2] + to[4]) / 2,
-      scale: scaleOf(to),
-      rotation: runtime.viewRotation,
+    const rotation = runtime.viewRotation;
+    const cameraOf = (target: Strand): Camera => ({
+      x: (target[1] + target[3]) / 2,
+      y: (target[2] + target[4]) / 2,
+      scale: runtime.renderer.getScale(target[3] - target[1], target[4] - target[2]),
+      rotation,
+    });
+    const now = cameraOf(from);
+    const next = cameraOf(to);
+    const fitted = fit(rotation).scale;
+    const atFit = next.scale <= fitted * (1 + 1e-3);
+    if (!atFit && next.scale >= now.scale * (1 - 1e-6)) return unchanged;
+
+    const view = viewSize();
+    const content = boundedSize(rotation);
+    const ratio = runtime.options.visibilityRatio;
+    const hidden = Number.isFinite(ratio) ? Math.min(1, Math.abs(1 - ratio)) : 0;
+    const joins = (axis: 'x' | 'y') => {
+      const length = axis === 'x' ? view.width : view.height;
+      return atFit || content[axis] * next.scale <= length * (1 + hidden) * (1 + 1e-6);
     };
-    const fitted = fit(next.rotation).scale;
-    const range = options().wheelRecenterRange;
-    const offCentre = (scale: number) => {
-      const above = scale / fitted - 1;
-      if (above <= 1e-3) return 0;
-      return range > 0 ? smoothstep(above / range) : 1;
+    const turned = (camera: Camera) => {
+      const [x, y] = rotatePoint(camera.x, camera.y, 0, 0, rotation);
+      return { x, y };
     };
-    const before = offCentre(scaleOf(from));
-    const after = offCentre(next.scale);
-    const keepShare = after === 0 ? 0 : before > 0 ? Math.min(1, after / before) : 1;
-    if (keepShare === 1) return unchanged;
-    const middle = centred(next);
+    const current = turned(now);
+    const here = turned(pathFromFit(point, Math.max(fitted, now.scale), rotation));
+    const there = turned(pathFromFit(point, atFit ? fitted : next.scale, rotation));
+    const result = turned(next);
+    const removed = { x: 0, y: 0 };
+    let changed = false;
+    for (const axis of ['x', 'y'] as const) {
+      const off = current[axis] - here[axis];
+      if (!joins(axis)) {
+        // Still filling the view: leave the zoom alone, unless the view is on the path it came in
+        // by, which can slide along an edge where the point under the cursor cannot stay put.
+        if (Math.abs(off) * now.scale <= ON_PATH_PX) {
+          changed ||= Math.abs(there[axis] + off - result[axis]) * next.scale > 0.01;
+          result[axis] = there[axis] + off;
+        }
+        continue;
+      }
+      changed = true;
+      const length = axis === 'x' ? view.width : view.height;
+      // Measure from where this axis joined, or from here if it already had.
+      const start = Math.min(now.scale, (length * (1 + hidden)) / content[axis]);
+      const remaining = 1 - fitted / start;
+      const share = atFit || !(remaining > 1e-3) ? 0 : Math.max(0, Math.min(1, (1 - fitted / next.scale) / remaining));
+      result[axis] = there[axis] + off * share;
+      removed[axis] = off * (1 - share);
+    }
+    if (!changed) return unchanged;
+
+    const [x, y] = rotatePoint(result.x, result.y, 0, 0, -rotation);
+    const goal = atFit ? { ...next, x, y } : constrain({ ...next, x, y }, 'hard');
+
     // Move the target rather than rebuild it, so the zoom curve is left exactly as it was.
-    const dx = (middle.x - next.x) * (1 - keepShare);
-    const dy = (middle.y - next.y) * (1 - keepShare);
     const moved = dna(to);
-    moved[1] += dx;
-    moved[2] += dy;
-    moved[3] += dx;
-    moved[4] += dy;
-    return { target: moved, shift: Math.hypot(dx, dy) * next.scale };
+    moved[1] += goal.x - next.x;
+    moved[2] += goal.y - next.y;
+    moved[3] += goal.x - next.x;
+    moved[4] += goal.y - next.y;
+    return { target: moved, shift: Math.hypot(removed.x, removed.y) * next.scale };
   }
 
   /** Come back inside the limits, if a touch left the view outside them. */
@@ -709,7 +774,7 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
   }
 
   return {
-    recentred,
+    retraced,
     rest,
     reducesMotion,
     panStart,

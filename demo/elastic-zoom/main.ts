@@ -25,6 +25,14 @@ const elastic: ElasticZoomOptions = { ...defaultElasticZoomOptions, lockVertical
 let mode: 'current' | 'elastic' = params.get('mode') === 'current' ? 'current' : 'elastic';
 /** A runtime option, so it applies to both modes. `?visibility=0.5` sets it from the address bar. */
 let visibility = Math.min(1, Math.max(0.1, Number(params.get('visibility') ?? 1) || 1));
+/** Custom home positions, as fractions of the image: x, y, width, height. */
+const HOMES: Record<string, [number, number, number, number]> = {
+  whole: [0, 0, 1, 1],
+  detail: [0.55, 0.45, 0.3, 0.3],
+  half: [0, 0, 0.5, 1],
+  margin: [-0.25, -0.25, 1.5, 1.5],
+};
+let homeName = HOMES[params.get('home') ?? ''] ? params.get('home')! : 'whole';
 let viewer: AtlasViewer | undefined;
 let loading: AbortController | undefined;
 
@@ -67,6 +75,7 @@ async function open(url: string) {
     if (signal.aborted) return next.destroy();
     viewer = next;
     viewer.runtime.options.visibilityRatio = visibility;
+    if (homeName !== 'whole') applyHome();
     (window as any).demo = { viewer, elastic, relativeScale };
     applyMode();
     $('status').textContent = '';
@@ -117,12 +126,11 @@ function readout() {
   ctx.lineWidth = 1;
 }
 
-type Slider = 'resistance' | 'recenterRange' | 'settleDuration' | 'wheelRecenterRange';
+type Slider = 'resistance' | 'recenterRange' | 'settleDuration';
 const SLIDERS: Array<[Slider, (v: number) => string]> = [
   ['resistance', (v) => v.toFixed(1)],
   ['recenterRange', (v) => `${Math.round(v * 100)}% below fit`],
   ['settleDuration', (v) => `${v} ms`],
-  ['wheelRecenterRange', (v) => `from ${(1 + v).toFixed(1)}× fit`],
 ];
 
 function syncControls() {
@@ -149,9 +157,34 @@ $<HTMLInputElement>('reducedMotion').addEventListener('change', (e) => {
   // Unchecked means "ask the system".
   elastic.reducedMotion = (e.target as HTMLInputElement).checked ? true : undefined;
 });
+function applyHome() {
+  if (!viewer) return;
+  const { runtime, world } = viewer;
+  const [x, y, width, height] = HOMES[homeName];
+  runtime.manualHomePosition = homeName !== 'whole';
+  runtime.setHomePosition({ x: x * world.width, y: y * world.height, width: width * world.width, height: height * world.height });
+  runtime.goHome();
+}
+const homeSelect = $<HTMLSelectElement>('home-position');
+homeSelect.value = homeName;
+homeSelect.addEventListener('change', () => {
+  homeName = homeSelect.value;
+  applyHome();
+});
+
 function showVisibility() {
   $<HTMLInputElement>('visibility').value = String(visibility);
   $('visibility-value').textContent = visibility.toFixed(2);
+  $('vis-1').setAttribute('aria-pressed', String(visibility === 1));
+  $('vis-half').setAttribute('aria-pressed', String(visibility === 0.5));
+}
+for (const [id, value] of [['vis-1', 1], ['vis-half', 0.5]] as const) {
+  $(id).addEventListener('click', () => {
+    visibility = value;
+    if (viewer) viewer.runtime.options.visibilityRatio = visibility;
+    showVisibility();
+    viewer?.runtime.transitionManager.constrainBounds();
+  });
 }
 $<HTMLInputElement>('visibility').addEventListener('input', (event) => {
   visibility = Number((event.target as HTMLInputElement).value);
