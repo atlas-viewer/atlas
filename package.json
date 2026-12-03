@@ -44,6 +44,8 @@
     "storybook": "vite",
     "test": "vitest",
     "build-vite": "vite build",
+    "demo:zoom": "vite --config demo/elastic-zoom/vite.config.mjs",
+    "demo:zoom:build": "node demo/elastic-zoom/build.mjs",
     "idea-test": "vitest --watch --reporter=dot --reporter=json --outputFile=.vitest-result.json",
     "check:react": "node scripts/check-react.mjs"
   },

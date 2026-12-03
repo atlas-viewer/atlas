@@ -5,6 +5,9 @@ import type { RuntimeController } from '../../types';
 import { easingFunctions } from '../../utility/easing-functions';
 import { rotatePoint } from '../../world-objects/world-object';
 import { distance } from '../../utils';
+import { createElasticZoom, type ElasticZoomOptions } from './elastic-zoom';
+
+export { defaultElasticZoomOptions, type ElasticZoomOptions } from './elastic-zoom';
 
 const INTENT_PAN = 'pan';
 const INTENT_SCROLL = 'scroll';
@@ -34,6 +37,12 @@ export type PopmotionControllerConfig = {
   panPadding?: number;
   devicePixelRatio?: number;
   enableWheel?: boolean;
+  /**
+   * Zoom past a limit elastically, ease back to centre below fit and settle on release, with
+   * rubber band edges for drags. Pass an object to tune it; it is read live. Off by default.
+   * Not supported by the pdf-scroll-zone controller.
+   */
+  elasticZoom?: boolean | ElasticZoomOptions;
   /** Enable unified two-finger pan, zoom and rotation around the fingers' midpoint. Defaults to true. */
   enableTouchRotation?: boolean;
   /** Snap to the nearest degree interval on touch release. Defaults to 90; 0 disables snapping. */
@@ -80,6 +89,7 @@ export const defaultConfig: Required<PopmotionControllerConfig> = {
   devicePixelRatio: 1,
   // Flags
   enableWheel: true,
+  elasticZoom: false,
   enableTouchRotation: true,
   touchRotationSnap: 90,
   touchRotationThreshold: 15,
@@ -137,10 +147,31 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         panBounceDamping,
         panTimeConstant,
         panPadding,
+        elasticZoom,
+        zoomWheelConstant: wheelConstant,
       } = {
         ...defaultConfig,
         ...config,
       };
+
+      const elastic = elasticZoom
+        ? createElasticZoom(runtime, {
+            options: typeof elasticZoom === 'object' ? () => elasticZoom : {},
+            zoomWheelConstant: wheelConstant,
+            enableMomentum: enablePanMomentum,
+            momentumStrength: panMomentumStrength,
+            momentumTimeConstant: panTimeConstant,
+          })
+        : undefined;
+      if (elastic) runtime.fitMinZoomToHome = true;
+      let touching = false;
+      let lastTouchAt = -Infinity;
+
+      /** Client coordinates relative to the viewer. */
+      function screenPoint(clientX: number, clientY: number) {
+        const bounds = runtime.getRendererScreenPosition();
+        return { x: clientX - (bounds?.x ?? 0), y: clientY - (bounds?.y ?? 0) };
+      }
 
       runtime.touchRotationEnabled = enableTouchRotation;
       runtime.sketchTouchNavigation = sketchTouchNavigation;
@@ -368,6 +399,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         const target = runtime.isViewportAtHomeZoomLevel({ tolerance: DOUBLE_TAP_HOME_ZOOM_TOLERANCE })
           ? runtime.getHomeTarget({ cover: true })
           : runtime.getHomeTarget();
+        elastic?.cancel();
         runtime.transitionManager.goToRegion(target, {
           transition: {
             duration: DOUBLE_TAP_TRANSITION_DURATION_MS,
@@ -481,11 +513,21 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         return true;
       }
 
-      function releasePointer() {
+      function releasePointer(cancelled = false) {
         if (holdToHomePending || holdToHomeConsumed) {
           resetHoldToHomeState();
         }
         if (!state.isPressing) {
+          clearGestureState();
+          resetState();
+          return;
+        }
+        if (elastic) {
+          if (canPan()) elastic.panEnd(cancelled);
+          else elastic.cancel();
+          state.isPressing = false;
+          state.hasMovedSincePress = false;
+          clearPanSamples();
           clearGestureState();
           resetState();
           return;
@@ -512,7 +554,16 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         resetState();
       }
 
-      function releaseGesturePointer(snapRotation = false) {
+      /** The angle the view should come to rest at after a touch rotation. */
+      function releaseRotation() {
+        if (!rotationGesture?.rotating || !runtime.touchRotationEnabled) return undefined;
+        const remaining = rotationGesture.catchupAngle *
+          (1 - easingFunctions.easeOutCubic(rotationGesture.catchupElapsed / TOUCH_ROTATION_CATCHUP_MS));
+        const fingerAngle = runtime.viewRotation + remaining;
+        return touchRotationSnap > 0 ? Math.round(fingerAngle / touchRotationSnap) * touchRotationSnap : fingerAngle;
+      }
+
+      function releaseGesturePointer(snapRotation = false, remainingFinger?: { x: number; y: number }) {
         if (!state.isPressing) {
           clearGestureState();
           resetState();
@@ -521,7 +572,15 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
 
         stopPanMomentum();
 
-        if (canGesture()) {
+        if (elastic) {
+          if (canGesture()) {
+            elastic.pinchEnd({
+              cancelled: !snapRotation,
+              rotation: snapRotation ? releaseRotation() : undefined,
+              remaining: remainingFinger,
+            });
+          }
+        } else if (canGesture()) {
           const pendingTransition = runtime.transitionManager.getPendingTransition();
           const sourceTarget =
             lastGestureTarget ||
@@ -529,16 +588,11 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
               ? pendingTransition.to
               : runtime.target);
 
-          if (snapRotation && rotationGesture?.rotating && runtime.touchRotationEnabled) {
+          const destination = snapRotation ? releaseRotation() : undefined;
+          if (destination !== undefined && rotationGesture) {
             // Release may precede the frame that applies the last touchmove.
             runtime.target.set(sourceTarget);
             runtime.transitionManager.stopTransition();
-            const remaining = rotationGesture.catchupAngle *
-              (1 - easingFunctions.easeOutCubic(rotationGesture.catchupElapsed / TOUCH_ROTATION_CATCHUP_MS));
-            const fingerAngle = runtime.viewRotation + remaining;
-            const destination = touchRotationSnap > 0
-              ? Math.round(fingerAngle / touchRotationSnap) * touchRotationSnap
-              : fingerAngle;
             runtime.transitionManager.rotateTo(destination, {
               origin: rotationGesture.origin,
               panPadding,
@@ -592,7 +646,11 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
 
       function onTouchEnd(e: TouchEvent) {
         if (!e.touches) return;
-        if (e.touches.length === 0) sketchGestureSequence = false;
+        if (e.touches.length === 0) {
+          sketchGestureSequence = false;
+          touching = false;
+        }
+        lastTouchAt = performance.now();
         if (!state.isPressing) return;
         const lostRotationFinger = rotationGesture && rotationGesture.ids.some(
           (id) => !Array.from(e.touches).some((touch) => touch.identifier === id)
@@ -610,6 +668,13 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             onTouchStart(e as TouchEvent & { atlasTouches: Array<{ id: number; x: number; y: number }> });
             return;
           }
+          if (elastic && e.touches.length === 1 && canPan()) {
+            // Let the zoom settle, and let the finger that stayed down carry on as a drag.
+            releaseGesturePointer(true, screenPoint(e.touches[0].clientX, e.touches[0].clientY));
+            state.isPressing = true;
+            intent = INTENT_PAN;
+            return;
+          }
           releaseGesturePointer(true);
           return;
         }
@@ -621,13 +686,17 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
       }
 
       function onTouchCancel(e: TouchEvent) {
-        if (!e.touches || e.touches.length === 0) sketchGestureSequence = false;
+        if (!e.touches || e.touches.length === 0) {
+          sketchGestureSequence = false;
+          touching = false;
+        }
+        lastTouchAt = performance.now();
         if (intent === INTENT_GESTURE) {
           releaseGesturePointer();
           return;
         }
 
-        releasePointer();
+        releasePointer(true);
       }
 
       function onMouseDown(e: MouseEvent & { atlas: { x: number; y: number } }) {
@@ -645,6 +714,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           state.pointerStart.y = e.atlas.y;
           recordPanSample(runtime.target[1], runtime.target[2]);
 
+          elastic?.panStart(screenPoint(e.clientX, e.clientY));
           runtime.transitionManager.stopTransition();
 
           state.isPressing = true;
@@ -673,6 +743,8 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           if (e.touches.length >= 2 && canGesture()) sketchGestureSequence = true;
           if (e.touches.length < 2 && (sketchGestureSequence || !runtime.sketchPanOverride)) return;
         }
+        touching = true;
+        lastTouchAt = performance.now();
         if (canGesture()) {
           if (rotationGesture && rotationGesture.ids.every(id => Array.from(e.touches).some(t => t.identifier === id))) return;
           stopPanMomentum();
@@ -688,6 +760,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             state.pointerStart.y = e.atlasTouches[0].y;
             currentTapPoint = { x: e.atlasTouches[0].x, y: e.atlasTouches[0].y };
             recordPanSample(runtime.target[1], runtime.target[2]);
+            elastic?.panStart(screenPoint(e.touches[0].clientX, e.touches[0].clientY));
           }
           if (e.atlasTouches.length >= 2) {
             intent = INTENT_GESTURE;
@@ -710,7 +783,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           runtime.transitionManager.stopTransition();
 
           state.isPressing = true;
-          if ((runtime.touchRotationEnabled || runtime.mode === 'sketch') && e.touches.length >= 2) {
+          if ((runtime.touchRotationEnabled || runtime.mode === 'sketch' || elastic) && e.touches.length >= 2) {
             const [a, b] = Array.from(e.touches);
             const bounds = runtime.getRendererScreenPosition();
             if (bounds && currentDistance > 0) {
@@ -731,6 +804,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
                 scale: runtime.getScaleFactor(),
               };
               runtime.rotateBy(0, origin);
+              elastic?.pinchStart(screenPoint((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2));
             }
           }
         }
@@ -782,6 +856,15 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             }
           }
           gesture.angle = angle;
+          if (elastic) {
+            elastic.pinchMove(
+              screenPoint((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2),
+              separation / gesture.distance
+            );
+            state.hasMovedSincePress = true;
+            setDataAttribute(INTENT_GESTURE);
+            return;
+          }
           // Derive the full transform from touchstart: touch events can outpace animation frames.
           const ratio = gesture.distance / separation;
           const nextTarget = dna(gesture.target);
@@ -846,10 +929,13 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           clientX = touch.clientX;
           clientY = touch.clientY;
           shouldRecordMomentum = true;
+          if (elastic && elastic.panMove(screenPoint(clientX, clientY))) {
+            state.hasMovedSincePress = true;
+          }
         }
 
         // Translate.
-        if (clientX !== null && clientY !== null) {
+        if (!elastic && clientX !== null && clientY !== null) {
           const bounds = runtime.getRendererScreenPosition();
           if (bounds) {
             const { x, y } = runtime.viewerToWorld(clientX - bounds.x, clientY - bounds.y);
@@ -896,6 +982,10 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         }
         if (state.isPressing) {
           if (shouldSuppressPanForHoldToHome(e.clientX, e.clientY)) {
+            return;
+          }
+          if (elastic) {
+            if (elastic.panMove(screenPoint(e.clientX, e.clientY))) state.hasMovedSincePress = true;
             return;
           }
           const bounds = runtime.getRendererScreenPosition();
@@ -946,6 +1036,16 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         }
         stopPanMomentum();
         const normalized = normalizeWheel(e);
+        if (elastic) {
+          elastic.wheel({
+            point: screenPoint(e.clientX, e.clientY),
+            deltaY: e.deltaY ?? normalized.pixelY,
+            spinY: normalized.spinY,
+            deltaMode: e.deltaMode,
+            ctrlKey: e.ctrlKey,
+          });
+          return;
+        }
         const zoomFactor = 1 + normalized.spinY / zoomWheelConstant;
         runtime.world.zoomTo(
           // Generating a zoom from the wheel delta
@@ -963,6 +1063,20 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         }
         return true;
       }
+
+      /** Safari reports a trackpad pinch as gesture events rather than ctrl+wheel. */
+      function onSafariGesture(e: Event & { scale: number; clientX: number; clientY: number; metaKey?: boolean }) {
+        if (!elastic || (requireMetaKeyForWheelZoom && !e.metaKey)) return;
+        e.preventDefault();
+        // iOS sends these alongside touch events, which already drive the pinch.
+        if (touching || performance.now() - lastTouchAt < 1000) return;
+        if (wheelInExploreModeOnly && runtime.mode !== 'explore') return;
+        const point = screenPoint(e.clientX, e.clientY);
+        if (e.type === 'gesturestart') elastic.gestureStart(point);
+        else if (e.type === 'gesturechange') elastic.gestureChange(point, e.scale);
+        else elastic.gestureEnd();
+      }
+      const SAFARI_GESTURES = ['gesturestart', 'gesturechange', 'gestureend'];
 
       runtime.world.addEventListener('mouseup', onMouseUp);
       runtime.world.addEventListener('touchend', onTouchEnd);
@@ -996,6 +1110,11 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           });
         }
         runtime.world.addEventListener('wheel', onWheel);
+        if (elastic) {
+          for (const type of SAFARI_GESTURES) {
+            parentElement?.addEventListener(type, onSafariGesture as any, { passive: false });
+          }
+        }
       }
 
       // Layout subscriber - move more into here.
@@ -1003,8 +1122,15 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         if ((holdToHomePending || holdToHomeConsumed) && runtime.mode !== 'explore') {
           resetHoldToHomeState();
         }
+        if (elastic && ['zoom-to', 'go-home', 'goto-region', 'constrain-bounds', 'rotate-by'].includes(type)) {
+          elastic.cancel();
+        }
         if (type === 'zone-changed') {
           stopPanMomentum();
+          if (elastic) {
+            if (elastic.phase === 'settle') runtime.transitionManager.stopTransition();
+            elastic.cancel();
+          }
           // Avoid overriding an in-flight zone-fit transition (e.g. goToZone).
           if (!runtime.transitionManager.hasPending()) {
             runtime.transitionManager.constrainBounds();
@@ -1027,6 +1153,12 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             origin: data.point,
             stream: data.stream,
           });
+          if (elastic) {
+            // A button pressed while stretched past a limit must not come to rest out there.
+            const pending = runtime.transitionManager.getPendingTransition();
+            const limited = elastic.limitZoom(pending.to, data.point);
+            if (limited) pending.to = limited;
+          }
         }
         if (type === 'go-home') {
           stopPanMomentum();
@@ -1130,12 +1262,23 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         gesture.catchupElapsed = Math.min(TOUCH_ROTATION_CATCHUP_MS, gesture.catchupElapsed + Math.max(0, delta));
         const next = easingFunctions.easeOutCubic(gesture.catchupElapsed / TOUCH_ROTATION_CATCHUP_MS);
         runtime.rotateBy(gesture.catchupAngle * (next - previous), gesture.origin);
-        lastGestureTarget = dna(runtime.target);
+        if (elastic) elastic.pinchRefresh();
+        else lastGestureTarget = dna(runtime.target);
         if (gesture.catchupElapsed === TOUCH_ROTATION_CATCHUP_MS) gesture.catchupAngle = 0;
       });
 
+      const removeElasticHook = elastic
+        ? runtime.registerHook('useFrame', (delta: number) => elastic.frame(delta))
+        : undefined;
+
       return () => {
         runtime.sketchTouchNavigation = 'none';
+        if (elastic) {
+          elastic.cancel();
+          runtime.fitMinZoomToHome = false;
+          for (const type of SAFARI_GESTURES) (parentElement as any)?.removeEventListener(type, onSafariGesture);
+        }
+        removeElasticHook?.();
         stopPanMomentum();
         resetHoldToHomeState();
         runtime.world.removeEventListener('mouseup', onMouseUp);

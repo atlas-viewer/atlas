@@ -130,6 +130,8 @@ export const pdfScrollZoneController = (config: PdfScrollZoneControllerConfig = 
         // Keep popmotion wheel enabled for zone-active zoom.
         // Scroll-mode wheel is guarded via wheelInExploreModeOnly + controller mode sync.
         enableWheel: true,
+        // Scroll zones own their limits and exit gestures.
+        elasticZoom: false,
         enableClickToZoom: false,
         enableDoubleClickZoom: false,
         enableHoldToHome: false,

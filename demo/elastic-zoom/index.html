@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Atlas elastic zoom</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+      body { background: #111; color: #eee; font: 14px/1.4 system-ui, sans-serif; }
+      #viewer { position: fixed; inset: 0; height: 100dvh; }
+      #panel {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; width: min(320px, calc(100vw - 16px));
+        max-height: calc(100dvh - 16px); overflow: auto; padding: 10px; border-radius: 10px;
+        background: rgb(28 28 30 / 0.92); box-shadow: 0 4px 24px rgb(0 0 0 / 0.5);
+      }
+      #panel.collapsed { width: auto; min-width: 220px; }
+      #panel.collapsed .extra { display: none; }
+      .row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+      .row > * { min-width: 0; }
+      .grow { flex: 1; }
+      button, select, input[type='url'] {
+        font: inherit; color: inherit; background: #3a3a3c; border: 1px solid #555; border-radius: 7px; padding: 8px 10px;
+      }
+      button { cursor: pointer; touch-action: manipulation; white-space: nowrap; }
+      /* Keep the controls off the image where there is room beside it. */
+      @media (min-width: 900px) { #viewer { left: 336px; } }
+      button[aria-pressed='true'] { background: #0a63c9; border-color: #4a9cff; }
+      #relative { font: 600 26px/1.1 ui-monospace, monospace; }
+      #state, .hint { color: #aaa; font-size: 12px; }
+      #graph { width: 100%; height: 56px; background: #0006; border-radius: 6px; margin-bottom: 8px; }
+      fieldset { border: 0; padding: 0; margin: 0 0 8px; }
+      fieldset:disabled { opacity: 0.4; }
+      label { display: block; margin-bottom: 6px; }
+      label span { float: right; color: #aaa; }
+      input[type='range'] { width: 100%; }
+      select, input[type='url'] { width: 100%; }
+      #status { position: fixed; bottom: 12px; left: 12px; right: 12px; text-align: center; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="viewer"></div>
+    <div id="panel">
+      <div class="row">
+        <button class="grow" id="mode-current" aria-pressed="false">Current</button>
+        <button class="grow" id="mode-elastic" aria-pressed="true">New (elastic)</button>
+        <button id="toggle" aria-expanded="true" aria-controls="panel">Hide</button>
+      </div>
+      <div class="row">
+        <div class="grow">
+          <div id="relative">–</div>
+          <div id="state">scale relative to fit</div>
+        </div>
+        <strong id="mode-label"></strong>
+      </div>
+      <div class="extra">
+        <canvas id="graph" width="600" height="112" role="img" aria-label="Recent scale relative to fit"></canvas>
+        <div class="row">
+          <button class="grow" id="zoom-out">Zoom −</button>
+          <button class="grow" id="zoom-in">Zoom +</button>
+          <button class="grow" id="home">Fit</button>
+          <button class="grow" id="rotate">Rotate</button>
+        </div>
+        <fieldset id="tuning">
+          <label>Resistance <span id="resistance-value"></span>
+            <input id="resistance" type="range" min="0" max="8" step="0.1" /></label>
+          <label>Recentre range <span id="recenterRange-value"></span>
+            <input id="recenterRange" type="range" min="0.02" max="0.5" step="0.01" /></label>
+          <label>Settle duration <span id="settleDuration-value"></span>
+            <input id="settleDuration" type="range" min="0" max="1200" step="10" /></label>
+          <label>Wheel release delay <span id="wheelReleaseDelay-value"></span>
+            <input id="wheelReleaseDelay" type="range" min="60" max="600" step="10" /></label>
+          <label>Trackpad pinch gain <span id="pinchWheelSensitivity-value"></span>
+            <input id="pinchWheelSensitivity" type="range" min="0.002" max="0.03" step="0.001" /></label>
+          <label><input id="recenter" type="checkbox" /> Recentre below fit</label>
+          <label><input id="lockVerticalPanAtMinimum" type="checkbox" /> Lock vertical drag at fit</label>
+          <label><input id="reducedMotion" type="checkbox" /> Force reduced motion</label>
+          <div class="hint" id="motion-note" hidden>Your system asks for reduced motion, so settling is instant.</div>
+          <button id="reset" type="button">Reset tuning</button>
+        </fieldset>
+        <label>Image <select id="image"></select></label>
+        <form class="row" id="url-form">
+          <input class="grow" id="url" type="url" placeholder="…/info.json" aria-label="IIIF info.json URL" />
+          <button>Open</button>
+        </form>
+        <div class="hint">Zoom out past fit with a wheel, a trackpad pinch or two fingers, then let go. Drag past an edge.</div>
+      </div>
+    </div>
+    <div id="status" role="status"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

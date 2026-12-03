@@ -140,6 +140,12 @@ export class Runtime {
 
   panMomentumActive = false;
 
+  /**
+   * Treat the padded home fit as the minimum zoom. Set by the popmotion controller when
+   * elastic zoom is on, so every constraint agrees on where zooming out comes to rest.
+   */
+  fitMinZoomToHome = false;
+
   /** Whether touch gestures may rotate the view. Programmatic rotation remains available. */
   touchRotationEnabled = true;
 
@@ -434,8 +440,11 @@ export class Runtime {
       cover?: boolean;
       position?: Strand;
       paddingPx?: number | { left?: number; right?: number; top?: number; bottom?: number };
+      /** Fit for this view rotation, in degrees, instead of the current one. */
+      rotation?: number;
     } = {}
   ): { x: number; y: number; width: number; height: number } {
+    const rotation = options.rotation ?? this.viewRotation;
     // Get actual canvas dimensions in CSS pixels
     const rendererPosition = this.getRendererScreenPosition();
     const canvasWidth = rendererPosition?.width || this.width;
@@ -464,8 +473,8 @@ export class Runtime {
           height: this.homePosition[4] - this.homePosition[2],
         };
 
-    if (this.viewRotation) {
-      const angle = this.viewRotation * Math.PI / 180;
+    if (rotation) {
+      const angle = rotation * Math.PI / 180;
       const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
       const width = content.width * c + content.height * s;
       const height = content.width * s + content.height * c;
@@ -518,9 +527,9 @@ export class Runtime {
       width: viewWidth + padLeftWorld + padRightWorld,
       height: viewHeight + padTopWorld + padBottomWorld,
     };
-    if (this.viewRotation) {
+    if (rotation) {
       const cx = content.x + content.width / 2, cy = content.y + content.height / 2;
-      const [x, y] = rotatePoint(result.x + result.width / 2, result.y + result.height / 2, cx, cy, -this.viewRotation);
+      const [x, y] = rotatePoint(result.x + result.width / 2, result.y + result.height / 2, cx, cy, -rotation);
       result.x = x - result.width / 2;
       result.y = y - result.height / 2;
     }
@@ -857,19 +866,20 @@ export class Runtime {
    * more of an issue. It has to take into account the current layout. There also needs to be a new method for creating
    * a "home" view  that will fit the content to the view.
    */
-  getBounds(options: { padding: number; target?: Strand }) {
+  getBounds(options: { padding: number; target?: Strand; rotation?: number }) {
     const target = options.target || this.target;
+    const rotation = options.rotation ?? this.viewRotation;
     const padding = options.padding;
     const visRatio = this.options.visibilityRatio;
     const hiddenRatio = Math.abs(1 - visRatio);
 
-    if (this.viewRotation) {
+    if (rotation) {
       const zone = this.world.getActiveZone();
       zone?.recalculateBounds();
       const content = zone?.points[0] ? zone.points : DnaFactory.singleBox(this.world.width, this.world.height);
       const cx = (content[1] + content[3]) / 2, cy = (content[2] + content[4]) / 2;
-      const [x, y] = rotatePoint(cx, cy, 0, 0, this.viewRotation);
-      const angle = this.viewRotation * Math.PI / 180;
+      const [x, y] = rotatePoint(cx, cy, 0, 0, rotation);
+      const angle = rotation * Math.PI / 180;
       const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
       const width = (content[3] - content[1]) * c + (content[4] - content[2]) * s;
       const height = (content[3] - content[1]) * s + (content[4] - content[2]) * c;
@@ -977,7 +987,7 @@ export class Runtime {
     const widthScale = this.world.width / displayWidth;
     const heightScale = this.world.height / displayHeight;
 
-    const home = this.viewRotation ? this.getHomeTarget() : undefined;
+    const home = this.viewRotation || this.fitMinZoomToHome ? this.getHomeTarget() : undefined;
     const minScale = home ? this.renderer.getScale(home.width, home.height) * this.options.maxUnderZoom :
       widthScale > heightScale
         ? (displayWidth * this.options.maxUnderZoom) / this.world.width
@@ -1017,6 +1027,12 @@ export class Runtime {
       minScale,
       maxScale,
     };
+  }
+
+  /** The zoom range for a viewport, in CSS pixels per world unit. */
+  getScaleLimits(target: Strand = this.target) {
+    const { minScale, maxScale } = this.getZoomConstraintState(target);
+    return { minScale, maxScale };
   }
 
   constrainTarget(

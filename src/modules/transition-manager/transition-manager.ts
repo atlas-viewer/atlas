@@ -14,6 +14,8 @@ export type PendingTransition = {
   constrain: boolean;
   callback?: () => void;
   rotation?: { from: number; to: number; origin: Position };
+  /** Replaces linear interpolation between from and to. Receives the eased progress. */
+  path?: (target: Strand, step: number) => void;
 };
 
 export class TransitionManager {
@@ -47,11 +49,13 @@ export class TransitionManager {
 
   customTransition(func: (transition: PendingTransition) => void) {
     this.pendingTransition.rotation = undefined;
+    this.pendingTransition.path = undefined;
     func(this.pendingTransition);
   }
 
   stopTransition() {
     this.pendingTransition.rotation = undefined;
+    this.pendingTransition.path = undefined;
     this.pendingTransition.from = dna(this.runtime.target);
     this.pendingTransition.to = dna(this.runtime.target);
     this.pendingTransition.done = true;
@@ -77,10 +81,14 @@ export class TransitionManager {
       const step = transition.total_time === 0 ? 1 : td === 0 ? 0 : transition.timingFunction(td);
 
       // Update our target.
-      target[1] = transition.from[1] + (transition.to[1] - transition.from[1]) * step;
-      target[2] = transition.from[2] + (transition.to[2] - transition.from[2]) * step;
-      target[3] = transition.from[3] + (transition.to[3] - transition.from[3]) * step;
-      target[4] = transition.from[4] + (transition.to[4] - transition.from[4]) * step;
+      if (transition.path) {
+        transition.path(target, step);
+      } else {
+        target[1] = transition.from[1] + (transition.to[1] - transition.from[1]) * step;
+        target[2] = transition.from[2] + (transition.to[2] - transition.from[2]) * step;
+        target[3] = transition.from[3] + (transition.to[3] - transition.from[3]) * step;
+        target[4] = transition.from[4] + (transition.to[4] - transition.from[4]) * step;
+      }
 
       if (transition.rotation) {
         const { from, to, origin } = transition.rotation;
@@ -286,6 +294,7 @@ export class TransitionManager {
     } = {}
   ) {
     this.pendingTransition.rotation = undefined;
+    this.pendingTransition.path = undefined;
     this.pendingTransition.from = dna(this.runtime.target);
     this.pendingTransition.to = target;
     if (!stream) {
@@ -306,6 +315,24 @@ export class TransitionManager {
           ? defaults.constrain
           : false;
     this.pendingTransition.timingFunction = transition?.easing || defaults?.easing || easingFunctions.easeInOutSine;
+  }
+
+  /** Animate to a target along a custom path, such as a log-space anchored zoom. */
+  applyPath(
+    to: Strand,
+    path: (target: Strand, step: number) => void,
+    { duration, easing, callback }: { duration: number; easing: EasingFunction; callback?: () => void }
+  ) {
+    this.applyTransition(to, undefined, { duration, easing, constrain: false, callback });
+    this.pendingTransition.path = path;
+    this.runtime.updateNextFrame();
+  }
+
+  /** Drop interrupted animations which a resize would otherwise replay. */
+  forgetResumableTransitions() {
+    this.lastZoomTo = null;
+    this.lastGoToRegion = null;
+    this.isConstraining = false;
   }
 
   lastGoToRegion: null | { target: any; options: any } = null;
