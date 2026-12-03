@@ -1,7 +1,8 @@
 # Elastic zoom demo
 
 Compares the shipped zoom-out behaviour with the opt-in `elasticZoom` controller option on a large IIIF image.
-It needs Node 20.19 or newer (CI uses 24) and a network connection for the image.
+It needs Node 20.19 or newer (CI uses 24; `.nvmrc` still says 18, which is too old) and a network connection for the
+image.
 
 ```sh
 pnpm install
