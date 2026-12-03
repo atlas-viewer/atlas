@@ -760,3 +760,82 @@ describe('reduced motion', () => {
     delete (window as any).matchMedia;
   });
 });
+
+describe.each([1, 0.75, 0.5, 0.25])('visibility ratio %s', (visibilityRatio) => {
+  /** How much of the view may be left empty beyond an edge of the content, in pixels. */
+  const allowed = (1 - visibilityRatio) * WIDTH;
+  const options = { runtimeOptions: { visibilityRatio } };
+
+  /** Zoom in, then drag the content as far right and down as the controller will leave it. */
+  function dragAway(h: ReturnType<typeof setup>, zoom: number) {
+    if (zoom !== 1) h.zoomTo(zoom);
+    h.mouse('mousedown', 10, 10);
+    h.frame(16);
+    h.mouse('mousemove', 4010, 3010);
+    h.frame(16);
+    clock += 500;
+    h.mouse('mouseup', 4010, 3010);
+    h.run(2000);
+  }
+
+  test('a mouse drag and release is identical to the default controller', () => {
+    const [a, b] = pair(options);
+    dragAway(a, 3);
+    dragAway(b, 3);
+    expect(Array.from(b.runtime.target)).toEqual(Array.from(a.runtime.target));
+    expect(b.screenOf({ x: 0, y: 0 }).x).toBeCloseTo(allowed, 0);
+  });
+
+  test('zooming in is identical to the default controller', () => {
+    const [a, b] = pair(options);
+    const steps = notches(15, -100, 330, 140);
+    expect(trace(b, steps)).toEqual(trace(a, steps));
+  });
+
+  for (const shape of SHAPES) {
+    for (const zoom of [1, 1.4, 4]) {
+      test(`wheeling out of ${shape.name} dragged away at ${zoom}× fit arrives centred`, () => {
+        const h = setup({ ...options, world: shape.world });
+        dragAway(h, zoom);
+        const middle = { x: shape.world.width / 2, y: shape.world.height / 2 };
+        let previous = h.screenOf(middle);
+        let scale = h.relative();
+        let largest = 0;
+        for (const step of notches(40, 100, shape.cursor[0], shape.cursor[1])) {
+          step(h);
+          expect(h.relative()).toBeGreaterThanOrEqual(1 - 1e-3);
+          expect(h.relative()).toBeLessThanOrEqual(scale + 1e-3);
+          scale = h.relative();
+          const next = h.screenOf(middle);
+          largest = Math.max(largest, Math.hypot(next.x - previous.x, next.y - previous.y));
+          previous = next;
+        }
+        h.run(1500);
+        h.expectHome(3);
+        expect(largest).toBeLessThan(110);
+      });
+    }
+  }
+
+  test('a finger drag rests no further out than the ratio allows', () => {
+    const h = setup(options);
+    h.zoomTo(3);
+    h.touch('touchstart', [[1, 10, 200]]);
+    h.touch('touchmove', [[1, 4010, 200]]);
+    h.frame();
+    expect(h.screenOf({ x: 0, y: 0 }).x).toBeGreaterThan(allowed);
+    h.run(200);
+    h.touch('touchend', []);
+    h.run(2000);
+    expect(h.screenOf({ x: 0, y: 0 }).x).toBeCloseTo(allowed, 0);
+  });
+
+  test('pinching out past fit still settles centred', () => {
+    const h = setup(options);
+    dragAway(h, 1.4);
+    pinchOut(h);
+    h.touch('touchend', []);
+    h.run(800);
+    h.expectHome(3);
+  });
+});

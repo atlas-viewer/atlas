@@ -5,6 +5,8 @@ import type { RuntimeController } from '../../types';
 import { easingFunctions } from '../../utility/easing-functions';
 import { rotatePoint } from '../../world-objects/world-object';
 import { distance } from '../../utils';
+import type { PendingTransition } from '../transition-manager/transition-manager';
+import type { Strand } from '../../utility/precise-dna';
 import { createElasticZoom, type ElasticZoomOptions } from './elastic-zoom';
 
 export { defaultElasticZoomOptions, type ElasticZoomOptions } from './elastic-zoom';
@@ -172,6 +174,13 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
       /** Zoom points sent by the wheel, so their zoom outs can be walked back to centre. */
       const wheelPoints = new WeakSet<object>();
       let gestureScale: number | undefined;
+      /**
+       * A recentre which moves further than this, in pixels, gets its own gentler ease, while the
+       * zoom keeps its usual one. It only happens when content was left well off centre, as a low
+       * visibility ratio allows.
+       */
+      const LARGE_RECENTRE_PX = 40;
+      const LARGE_RECENTRE = { duration: 350, easing: easingFunctions.easeOutQuart };
       let lastTouchAt = -Infinity;
 
       /** Client coordinates relative to the viewer. */
@@ -1072,6 +1081,24 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         return true;
       }
 
+      /** Run the zoom towards `plain` on its own curve, and add the recentring more gently. */
+      function easeRecentre(pending: PendingTransition, plain: Strand) {
+        const from = dna(pending.from);
+        const to = pending.to;
+        const zoomTime = pending.total_time;
+        const zoomEase = pending.timingFunction;
+        const total = Math.max(zoomTime, LARGE_RECENTRE.duration);
+        pending.total_time = total;
+        pending.timingFunction = (step: number) => step;
+        pending.path = (strand, step) => {
+          const zoom = step >= 1 || !zoomTime ? 1 : zoomEase(Math.min(1, (step * total) / zoomTime));
+          const move = step >= 1 ? 1 : LARGE_RECENTRE.easing(step);
+          for (let i = 1; i < 5; i++) {
+            strand[i] = from[i] + (plain[i] - from[i]) * zoom + (to[i] - plain[i]) * move;
+          }
+        };
+      }
+
       /** Safari reports a trackpad pinch as gesture events rather than ctrl+wheel. */
       function onSafariGesture(e: Event & { scale: number; clientX: number; clientY: number; metaKey?: boolean }) {
         if (!elastic || (requireMetaKeyForWheelZoom && !e.metaKey)) return;
@@ -1097,10 +1124,18 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         gestureScale = e.scale;
         const point = screenPoint(e.clientX, e.clientY);
         const from = dna(runtime.target);
-        let to = runtime.getZoomedPosition(factor, { origin: runtime.viewerToWorld(point.x, point.y) });
-        if (factor > 1) to = elastic.recentred(from, to);
+        // Copied: the zoomed position is a buffer the runtime reuses.
+        const plain = dna(runtime.getZoomedPosition(factor, { origin: runtime.viewerToWorld(point.x, point.y) }));
+        let to = plain;
+        let shift = 0;
+        if (factor > 1) ({ target: to, shift } = elastic.recentred(from, to));
         runtime.transitionManager.stopTransition();
-        runtime.target.set(to);
+        if (shift > LARGE_RECENTRE_PX && !elastic.reducesMotion()) {
+          runtime.target.set(plain);
+          runtime.transitionManager.applyTransition(to, LARGE_RECENTRE);
+        } else {
+          runtime.target.set(to);
+        }
         runtime.updateNextFrame();
       }
       const SAFARI_GESTURES = ['gesturestart', 'gesturechange', 'gestureend'];
@@ -1186,7 +1221,10 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             const limited = elastic.limitZoom(pending.to, data.point);
             if (limited) pending.to = limited;
             if (data.factor > 1 && data.point && wheelPoints.has(data.point)) {
-              pending.to = elastic.recentred(runtime.target, pending.to);
+              const plain = dna(pending.to);
+              const { target, shift } = elastic.recentred(runtime.target, plain);
+              pending.to = target;
+              if (shift > LARGE_RECENTRE_PX && !elastic.reducesMotion()) easeRecentre(pending, plain);
             }
           }
         }

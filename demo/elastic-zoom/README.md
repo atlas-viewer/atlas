@@ -18,7 +18,8 @@ anyone on that network can reach it.
 
 **Without a server:** `pnpm demo:zoom:build` writes `demo/elastic-zoom/dist/elastic-zoom.html`, which opens from disk.
 
-Query parameters: `?mode=current` starts on the current behaviour, `?image=<info.json URL>` opens another image.
+Query parameters: `?visibility=0.5` sets the visibility ratio (also a slider, applied to both modes: below 1, content
+can be dragged partly out of view), `?mode=current` starts on the current behaviour, `?image=<info.json URL>` opens another image.
 
 ## What to try
 

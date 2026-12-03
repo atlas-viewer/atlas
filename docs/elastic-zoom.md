@@ -34,6 +34,9 @@ Touch is elastic:
 
 Recentring applies when `maxUnderZoom` is 1.
 
+A `visibilityRatio` below 1 is respected while panning, by finger or mouse. Zooming out to fit still brings the content
+back to centre, and a large correction is eased over 350 ms rather than taken in one wheel step.
+
 ## Options
 
 | Option | Default | Applies to | |

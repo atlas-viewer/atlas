@@ -23,6 +23,8 @@ const params = new URLSearchParams(location.search);
 /** Read live by the controller, so sliders apply immediately. */
 const elastic: ElasticZoomOptions = { ...defaultElasticZoomOptions, lockVerticalPanAtMinimum: true };
 let mode: 'current' | 'elastic' = params.get('mode') === 'current' ? 'current' : 'elastic';
+/** A runtime option, so it applies to both modes. `?visibility=0.5` sets it from the address bar. */
+let visibility = Math.min(1, Math.max(0.1, Number(params.get('visibility') ?? 1) || 1));
 let viewer: AtlasViewer | undefined;
 let loading: AbortController | undefined;
 
@@ -64,6 +66,7 @@ async function open(url: string) {
     const next = await atlas.iiif($('viewer'), url, { signal, background: '#111', label: 'Zoom demo image' });
     if (signal.aborted) return next.destroy();
     viewer = next;
+    viewer.runtime.options.visibilityRatio = visibility;
     (window as any).demo = { viewer, elastic, relativeScale };
     applyMode();
     $('status').textContent = '';
@@ -146,6 +149,18 @@ $<HTMLInputElement>('reducedMotion').addEventListener('change', (e) => {
   // Unchecked means "ask the system".
   elastic.reducedMotion = (e.target as HTMLInputElement).checked ? true : undefined;
 });
+function showVisibility() {
+  $<HTMLInputElement>('visibility').value = String(visibility);
+  $('visibility-value').textContent = visibility.toFixed(2);
+}
+$<HTMLInputElement>('visibility').addEventListener('input', (event) => {
+  visibility = Number((event.target as HTMLInputElement).value);
+  if (viewer) viewer.runtime.options.visibilityRatio = visibility;
+  showVisibility();
+});
+// On letting go of the slider, bring the view inside the new bounds.
+$('visibility').addEventListener('change', () => viewer?.runtime.transitionManager.constrainBounds());
+
 $('reset').addEventListener('click', () => {
   Object.assign(elastic, defaultElasticZoomOptions, { lockVerticalPanAtMinimum: true, reducedMotion: undefined });
   syncControls();
@@ -181,6 +196,7 @@ $('url-form').addEventListener('submit', (event) => {
 
 if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('motion-note').hidden = false;
 syncControls();
+showVisibility();
 applyMode();
 readout();
 open(select.value);

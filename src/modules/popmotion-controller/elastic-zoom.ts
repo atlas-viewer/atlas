@@ -643,10 +643,12 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
   /**
    * Given where a zoom out is heading, take out part of its distance from centre: none at
    * `wheelRecenterRange` above fit, all of it at fit. The share removed by a step depends
-   * only on the scales it joins, so the size of the steps does not matter.
+   * only on the scales it joins, so the size of the steps does not matter. `shift` is
+   * how far that moved the target, in screen pixels.
    */
-  function recentred(from: Strand, to: Strand): Strand {
-    if (!recenters() || !hasFit()) return to;
+  function recentred(from: Strand, to: Strand): { target: Strand; shift: number } {
+    const unchanged = { target: to, shift: 0 };
+    if (!recenters() || !hasFit()) return unchanged;
     const scaleOf = (target: Strand) => runtime.renderer.getScale(target[3] - target[1], target[4] - target[2]);
     const next: Camera = {
       x: (to[1] + to[3]) / 2,
@@ -664,7 +666,7 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
     const before = offCentre(scaleOf(from));
     const after = offCentre(next.scale);
     const keepShare = after === 0 ? 0 : before > 0 ? Math.min(1, after / before) : 1;
-    if (keepShare === 1) return to;
+    if (keepShare === 1) return unchanged;
     const middle = centred(next);
     // Move the target rather than rebuild it, so the zoom curve is left exactly as it was.
     const dx = (middle.x - next.x) * (1 - keepShare);
@@ -674,7 +676,7 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
     moved[2] += dy;
     moved[3] += dx;
     moved[4] += dy;
-    return moved;
+    return { target: moved, shift: Math.hypot(dx, dy) * next.scale };
   }
 
   /** Come back inside the limits, if a touch left the view outside them. */
@@ -709,6 +711,7 @@ export function createElasticZoom(runtime: Runtime, settings: ElasticZoomSetting
   return {
     recentred,
     rest,
+    reducesMotion,
     panStart,
     panMove,
     panEnd,
