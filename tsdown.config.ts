@@ -8,6 +8,7 @@ export default defineConfig((options) => ({
   platform: 'browser',
   entry: {
     index: 'src/index.ts',
+    canvas: 'src/canvas.ts',
     standalone: 'src/standalone.ts',
     react: 'src/react.ts',
     allmaps: 'src/allmaps.ts',

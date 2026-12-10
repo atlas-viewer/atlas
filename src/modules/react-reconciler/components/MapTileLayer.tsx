@@ -1,6 +1,30 @@
 /* @refresh skip */
 import React, { useCallback, useMemo, useRef } from "react";
 import type { CompositeResourceProps } from "../../../spacial-content/composite-resource";
+import { MapTilePyramid } from "../../../spacial-content/map-tile-pyramid";
+import { MapTiledImage } from "../../../spacial-content/map-tiled-image";
+import { registerAtlasElement } from "../reconciler";
+
+registerAtlasElement("mapTilePyramid", (props) => new MapTilePyramid(props));
+registerAtlasElement("map-tile-pyramid", (props) => new MapTilePyramid(props));
+const createMapTiledImage = (props: any) =>
+	new MapTiledImage({
+		id: props.id,
+		bounds: props.bounds,
+		worldWidth: props.worldWidth,
+		worldHeight: props.worldHeight,
+		zoom: props.zoom,
+		tileSize: props.tileSize,
+		scaleFactor: props.scaleFactor,
+		tileSource: props.tileSource,
+		tileUrlTemplate: props.tileUrlTemplate,
+		subdomains: props.subdomains,
+		retina: props.retina,
+		region: props.region,
+		maxTiles: props.maxTiles,
+	});
+registerAtlasElement("mapTiledImage", createMapTiledImage);
+registerAtlasElement("map-tiled-image", createMapTiledImage);
 import { DEFAULT_OSM_TILE_TEMPLATE } from "../../maps/tile-source";
 import type { MapTileSource, MapTileUrlContext } from "../../maps/types";
 import { useMapProjectionContext } from "../hooks/use-map-projection";

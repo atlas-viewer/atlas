@@ -6,7 +6,11 @@ import type { WarpControlPoint, WarpTransformationType, WarpTransformer } from '
 import type { WarpAdapterController } from '../../maps/warped/adapter';
 import type { CompositeResourceProps } from '../../../spacial-content/composite-resource';
 import { TiledImage } from '../../../spacial-content/tiled-image';
-import type { WarpedImageTile } from '../../../spacial-content/warped-image';
+import { WarpedImage, type WarpedImageTile } from '../../../spacial-content/warped-image';
+import { registerAtlasElement } from '../reconciler';
+
+registerAtlasElement('warpedImage', (props) => new WarpedImage(props));
+registerAtlasElement('warped-image', (props) => new WarpedImage(props));
 import { useMapProjectionContext } from '../hooks/use-map-projection';
 
 export type MapWarpedImageService = {

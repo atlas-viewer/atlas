@@ -1,5 +1,6 @@
 // Source: https://github.com/pmndrs/react-use-measure/blob/master/src/index.ts
 import { useEffect, useState, useRef, useMemo } from 'react'
+import { useIsomorphicLayoutEffect } from '../modules/react-reconciler/utility/react'
 
 function createDebounce<T extends (...args: any[]) => void>(callback: T, ms: number) {
   let timeoutId: number
@@ -88,10 +89,10 @@ export function useMeasure(
 
   // make sure to update state only as long as the component is truly mounted
   const mounted = useRef(false)
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     mounted.current = true
     return () => void (mounted.current = false)
-  })
+  }, [])
 
   // memoize handlers, so event-listeners know when they should update
   const [forceRefresh, resizeChange, scrollChange] = useMemo(() => {

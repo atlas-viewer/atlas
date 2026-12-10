@@ -196,6 +196,35 @@ describe('Canvas image loading behavior', () => {
     expect(renderer.drawCalls).toHaveLength(0);
   });
 
+  test('paints the complete scene in the frame that releases its last decoded tiles', () => {
+    const { renderer, context } = createRenderer();
+    const image = createImage('initial');
+    const world = { objects: [], hasActiveZone: () => true } as any;
+    const target = new Float32Array([1, 0, 0, 100, 100]);
+    try {
+      renderer.paint(image, 0, 0, 0, 100, 100);
+      renderer.loadingQueue.length = 0;
+      const buffer = image.__host.canvas;
+      const tileKey = `${image.id}::${image.display.scale}::0`;
+      renderer.drawCalls.push(() => {
+        buffer.tiles[0] = { state: 'decoded' };
+        renderer.hostCache.set(buffer.canvases[0], { width: 100, height: 100 } as HTMLCanvasElement);
+        renderer.pendingTileReveals.set(tileKey, { imageBuffer: buffer, index: 0, queuedFrame: 0 });
+      });
+      renderer.afterFrame(world);
+      expect(renderer.pendingUpdate()).toBe(true);
+      expect(renderer.firstMeaningfulPaint).toBe(false);
+
+      renderer.beforeFrame(world, 16, target, defaultHookOptions);
+      renderer.paint(image, 0, 0, 0, 100, 100);
+      expect(renderer.firstMeaningfulPaint).toBe(true);
+      expect(context.drawImage).toHaveBeenCalledTimes(1);
+      expect(renderer.fallbackRevealTimeout).toBeNull();
+    } finally {
+      renderer.reset();
+    }
+  });
+
   test('reuses a decoded tile for a new scene object without another request or reveal delay', () => {
     const { renderer, context } = createRenderer({ readiness: 'immediate' });
     const first = createImage('old-object');

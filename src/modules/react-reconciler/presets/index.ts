@@ -1,14 +1,18 @@
-import { defaultPreset, DefaultPresetName, DefaultPresetOptions } from './default-preset';
-import { staticPreset, StaticPresetName, StaticPresetOptions } from './static-preset';
-import { Preset } from './_types';
+import { canvasPreset, type CanvasPresetName, type CanvasPresetOptions } from './canvas-preset';
+import { defaultPreset, type DefaultPresetName, type DefaultPresetOptions } from './default-preset';
+import { presetRegistry, registerPreset } from './registry';
+import { staticPreset, type StaticPresetName, type StaticPresetOptions } from './static-preset';
+import type { Preset } from './_types';
 
-export const presets: { [key in PresetNames]: (options: any) => Preset } = {
-  'default-preset': defaultPreset,
-  'static-preset': staticPreset,
-};
+registerPreset('default-preset', defaultPreset);
+registerPreset('static-preset', staticPreset);
+registerPreset('canvas-preset', canvasPreset);
 
-export type PresetNames = DefaultPresetName | StaticPresetName;
+export const presets = presetRegistry as { [key in PresetNames]: (options: any) => Preset };
+
+export type PresetNames = DefaultPresetName | StaticPresetName | CanvasPresetName;
 
 export type Presets =
   | readonly [DefaultPresetName, DefaultPresetOptions]
-  | readonly [StaticPresetName, StaticPresetOptions];
+  | readonly [StaticPresetName, StaticPresetOptions]
+  | readonly [CanvasPresetName, CanvasPresetOptions];
