@@ -25,6 +25,10 @@
       "import": "./dist/allmaps.js",
       "require": "./dist/allmaps.cjs"
     },
+    "./canvas": {
+      "import": "./dist/canvas.js",
+      "require": "./dist/canvas.cjs"
+    },
     "./react": {
       "import": "./dist/react.js",
       "require": "./dist/react.cjs"
@@ -59,7 +63,14 @@
     "react-dom": ">=17.0",
     "react-reconciler": ">=0.29.0"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/index.js",
+    "./dist/index.cjs",
+    "./dist/react.js",
+    "./dist/react.cjs",
+    "./dist/allmaps.js",
+    "./dist/allmaps.cjs"
+  ],
   "devDependencies": {
     "@allmaps/transform": "1.0.0-beta.53",
     "@iiif/presentation-3-normalized": "^0.9.7",

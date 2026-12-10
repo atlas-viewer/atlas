@@ -610,13 +610,18 @@ export class CanvasRenderer implements Renderer {
     }
     this.frameIsRendering = true;
     this.frameCounter += 1;
+    const hadPendingReveals = this.pendingTileReveals.size > 0;
+    this.flushTileRevealBatch();
+    if (hadPendingReveals && !this.firstMeaningfulPaint) {
+      // Reveal the completed scene in the frame that publishes its last tiles.
+      this.revealCompleteScene();
+    }
     this.visible = [];
     this.framePrefetchCount = 0;
     this.frameCanvasKeys.clear();
     this.hasTilesFading = false;
     this.requiredTileKeys.clear();
     this.requiredPrefetchTileKeys.clear();
-    this.flushTileRevealBatch();
     // User-facing hook for before frame, contains timing information for
     // animations that might be happening, such as pan/drag.
     if (this.options.beforeFrame) {
@@ -2018,20 +2023,32 @@ export class CanvasRenderer implements Renderer {
     return null;
   }
 
+  private hasPendingTileWork() {
+    return this.drawCalls.length > 0 || this.loadingQueue.length > 0 || this.tasksRunning > 0 ||
+      this.inFlightImageLoads.size > 0 || this.pendingTileReveals.size > 0;
+  }
+
+  private revealCompleteScene() {
+    const waitingForScene = this.stagingCanvas && this.waitForSceneChange && !this.stagedSceneChanged;
+    if (waitingForScene || this.firstMeaningfulPaint || this.hasPendingTileWork()) return false;
+    if (!this.visible.length && this.options.readiness !== 'immediate') return false;
+    if (this.fallbackRevealTimeout !== null) {
+      clearTimeout(this.fallbackRevealTimeout);
+      this.fallbackRevealTimeout = null;
+    }
+    this.canvas.style.opacity = '1';
+    this.firstMeaningfulPaint = true;
+    return true;
+  }
+
   pendingUpdate(): boolean {
     if (this.idle) return false;
     this.imagesPending =
       this.loadingQueue.length + this.tasksRunning + this.inFlightImageLoads.size + this.pendingTileReveals.size;
-    const ready =
-      !this.pendingDrawCall &&
-      this.drawCalls.length === 0 &&
-      this.loadingQueue.length === 0 &&
-      this.tasksRunning === 0 &&
-      this.inFlightImageLoads.size === 0 &&
-      this.pendingTileReveals.size === 0;
+    const pendingTileWork = this.hasPendingTileWork();
 
     if (
-      !ready &&
+      pendingTileWork &&
       !this.firstMeaningfulPaint &&
       !this.stagingCanvas &&
       this.visible.length > 0 &&
@@ -2047,30 +2064,11 @@ export class CanvasRenderer implements Renderer {
       }, MAX_WAIT_FOR_MEANINGFUL_PAINT_MS);
     }
 
-    const waitingForScene = this.stagingCanvas && this.waitForSceneChange && !this.stagedSceneChanged;
-    if (
-      !waitingForScene &&
-      !this.firstMeaningfulPaint &&
-      ready &&
-      (this.visible.length || this.options.readiness === 'immediate')
-    ) {
-      // Fade in the canvas?
-      this.canvas.style.opacity = '1';
-      // We've not rendered yet, can we render this  frame?
-      this.firstMeaningfulPaint = ready;
-      // We need to return true here to ensure our update is done.
-      return true;
-    }
+    if (!pendingTileWork && this.revealCompleteScene()) return true;
 
-    if (this.options.debug) {
-      return true;
-    }
-
-    if (this.hasTilesFading) {
-      return true;
-    }
-
-    return !ready;
+    // The previous frame copied the tiles into the cache. A repaint is still
+    // needed, but those copies no longer prevent a complete presentation.
+    return pendingTileWork || this.pendingDrawCall || this.hasTilesFading || !!this.options.debug;
   }
 
   getRendererScreenPosition() {

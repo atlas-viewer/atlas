@@ -1,6 +1,6 @@
 import { DnaFactory, type Projection } from '@atlas-viewer/dna';
 import type React from 'react';
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMeasure } from '../../utility/use-measure';
 import type { Runtime, RuntimeOptions, ViewerFilters, ViewerMode } from '../../renderer/runtime';
 import {
@@ -17,7 +17,9 @@ import type { AtlasWebGLFallbackEvent } from '../webgl-renderer/types';
 import { AtlasContext, BoundsContext } from './components/AtlasContext';
 import { AtlasWithReconciler } from './components/AtlasWithReconciler';
 import { Container } from './components/Container';
-import { DevTools, type DevToolsProps } from './components/DevTools';
+import type { DevToolsProps } from './components/DevTools';
+
+const LazyDevTools = lazy(() => import('./components/DevTools').then((m) => ({ default: m.DevTools })));
 import { registerAtlasRuntime } from './devtools/registry';
 import { useClassname } from './hooks/use-classname';
 import { useDiffProps } from './hooks/use-diff-props';
@@ -1263,7 +1265,9 @@ export const Atlas: React.FC<
       ) : null}
       {/* compatibility: {devTools ? <DevTools */}
       {devTools ? (
-        <DevTools {...autoDevToolsProps} runtimeId={autoDevToolsProps?.runtimeId || preset?.runtime.id} />
+        <Suspense fallback={null}>
+          <LazyDevTools {...autoDevToolsProps} runtimeId={autoDevToolsProps?.runtimeId || preset?.runtime.id} />
+        </Suspense>
       ) : null}
       {hideInlineStyle ? (
         // We still need this, even if inline styles are hidden, this classname is unique to this viewport.

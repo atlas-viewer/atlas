@@ -1,6 +1,7 @@
 import { Atlas, AtlasProps } from '../Atlas';
-import React, { memo, useEffect, useId, useMemo } from 'react';
+import React, { memo, useId, useMemo } from 'react';
 import { Container } from './Container';
+import { useIsomorphicLayoutEffect } from '../utility/react';
 import { toPx } from '../utility/to-px';
 import { useMeasure } from '../../../utility/use-measure';
 
@@ -19,7 +20,8 @@ export const AtlasAuto: React.FC<
 
   const { height, width, ...restProps } = props as any;
 
-  useEffect(() => {
+  // The canvas needs the laid-out size to select its first real tiles.
+  useIsomorphicLayoutEffect(() => {
     forceRefresh();
   }, [width, height, resizeHash, forceRefresh]);
 

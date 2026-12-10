@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { type PresetNames, type Presets, presets } from '../presets';
+import type { PresetNames, Presets } from '../presets';
 import type { Preset, PresetArgs } from '../presets/_types';
-import { defaultPreset } from '../presets/default-preset';
+import { getPreset, type PresetFactory } from '../presets/registry';
 import { deferToMicrotask } from '../../../utility/defer-to-microtask';
 
 const defaultArgs = {};
@@ -69,7 +69,7 @@ export function usePreset(
     const containerElement = containerRef.current;
     const overlayElement = overlayRef.current;
     const navigatorElement = navigatorRef.current;
-    const presetFn = ((presets as any)[presetName as any] as (config: PresetArgs) => Preset) || defaultPreset;
+    const presetFn = getPreset(presetName as string | PresetFactory);
 
     const createdPreset = presetFn({
       containerElement,

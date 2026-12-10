@@ -1,6 +1,13 @@
 /* @refresh skip */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { validateWarpedMapLayer, type WarpedMapResourceProps } from '../../../spacial-content/warped-map-layer';
+import {
+  validateWarpedMapLayer,
+  WarpedMapResource,
+  type WarpedMapResourceProps,
+} from '../../../spacial-content/warped-map-layer';
+import { registerAtlasElement } from '../reconciler';
+
+registerAtlasElement('warped-map-layer', (props) => new WarpedMapResource(props));
 import type { WarpAdapterController } from '../../maps/warped/adapter';
 import { createWarpTransformer } from '../../maps/warped/transformer';
 import type { WarpControlPoint, WarpTransformationType } from '../../maps/warped/types';

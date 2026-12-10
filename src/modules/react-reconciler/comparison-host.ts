@@ -3,6 +3,7 @@ import { ComparisonController, type ComparisonOptions } from '../comparison/comp
 
 /** Allocating a host is harmless; attachment happens only during a scene commit. */
 export class ComparisonHostInstance {
+  readonly __isComparisonHost = true as const;
   readonly controller: ComparisonController;
   constructor(private runtime: Runtime, props: ComparisonOptions) {
     this.controller = new ComparisonController(props);

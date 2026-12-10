@@ -1,3 +1,4 @@
+import './modules/react-reconciler/register-extended';
 export * from './modules/comparison';
 export * from './atlas';
 export * from './events';

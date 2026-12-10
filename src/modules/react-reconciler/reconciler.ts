@@ -1,4 +1,3 @@
-import { ComparisonHostInstance } from './comparison-host';
 import React, { version } from 'react';
 import type { OpaqueHandle } from 'react-reconciler';
 import Reconciler_ from 'react-reconciler';
@@ -12,16 +11,32 @@ import { Text } from '../../objects/text';
 import { Runtime } from '../../renderer/runtime';
 import { CompositeResource } from '../../spacial-content/composite-resource';
 import { ImageTexture } from '../../spacial-content/image-texture';
-import { MapTilePyramid } from '../../spacial-content/map-tile-pyramid';
-import { MapTiledImage } from '../../spacial-content/map-tiled-image';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
-import { WarpedImage } from '../../spacial-content/warped-image';
-import { WarpedMapResource } from '../../spacial-content/warped-map-layer';
 import { World } from '../../world';
 import { WorldObject } from '../../world-objects/world-object';
 import { Zone } from '../../world-objects/zone';
 import { now } from './utility/now';
+
+interface ComparisonHostLike {
+  readonly __isComparisonHost: true;
+  readonly controller: any;
+  applyProps(props: any): void;
+  attach(): void;
+  unmount(): void;
+  hide(hidden: boolean): void;
+}
+
+function isComparisonHost(value: unknown): value is ComparisonHostLike {
+  return Boolean(value && typeof value === 'object' && (value as any).__isComparisonHost === true);
+}
+
+export type AtlasElementFactory = (props: any, runtime: Runtime) => any;
+const customElementFactories = new Map<string, AtlasElementFactory>();
+
+export function registerAtlasElement(type: string, factory: AtlasElementFactory) {
+  customElementFactories.set(type, factory);
+}
 
 const Reconciler =
   typeof Reconciler_ === 'function'
@@ -144,7 +159,7 @@ class ZoneHostInstance implements AtlasObjectModel<ZoneHostProps, any> {
 }
 
 function appendChild(parent: AtlasObjectModel<any, any>, child: any) {
-  if (child instanceof ComparisonHostInstance) {
+  if (isComparisonHost(child)) {
     if (!(parent instanceof World)) throw new Error('Comparison must be a direct child of world/root');
     return;
   }
@@ -162,7 +177,7 @@ function appendChild(parent: AtlasObjectModel<any, any>, child: any) {
 }
 
 function removeChild(parent: AtlasObjectModel<any, any>, child: any) {
-  if (child instanceof ComparisonHostInstance) { child.unmount(); return; }
+  if (isComparisonHost(child)) { child.unmount(); return; }
   if (parent instanceof World && child instanceof ZoneHostInstance) {
     child.unmount();
     return;
@@ -178,7 +193,7 @@ function removeChild(parent: AtlasObjectModel<any, any>, child: any) {
 
 function removeChildFromContainer(parent: Runtime, child: any) {
   if (child instanceof World) parent.comparison?.destroy();
-  if (child instanceof ComparisonHostInstance) { child.unmount(); return; }
+  if (isComparisonHost(child)) { child.unmount(); return; }
   if (child instanceof ZoneHostInstance) {
     child.unmount();
     return;
@@ -190,7 +205,7 @@ function insertInContainerBefore(
   child: AtlasObjectModel<any, any>,
   beforeChild: AtlasObjectModel<any, any>
 ) {
-  if (child instanceof ComparisonHostInstance) return;
+  if (isComparisonHost(child)) return;
   if (child instanceof ZoneHostInstance) {
     child.attachToWorld(container.world);
     return;
@@ -199,7 +214,7 @@ function insertInContainerBefore(
 }
 
 function insertBefore(parent: Runtime | AtlasObjectModel<any, any>, child: any, before: any) {
-  if (child instanceof ComparisonHostInstance) {
+  if (isComparisonHost(child)) {
     if (!(parent instanceof Runtime) && !(parent instanceof World)) throw new Error('Comparison must be a direct child of world/root');
     return;
   }
@@ -275,7 +290,7 @@ function createInstance(
     runtime = fn(internalInstanceHandle);
   }
 
-  let instance: BaseObject<any, any> | ZoneHostInstance | ComparisonHostInstance;
+  let instance: BaseObject<any, any> | ZoneHostInstance | ComparisonHostLike;
   let world: World = runtime.world;
   switch (type) {
     case 'world':
@@ -302,9 +317,6 @@ function createInstance(
     case 'worldObject':
     case 'world-object':
       instance = new WorldObject();
-      break;
-    case 'comparison':
-      instance = new ComparisonHostInstance(runtime, props);
       break;
     case 'zone':
       instance = new ZoneHostInstance(world);
@@ -340,42 +352,19 @@ function createInstance(
         props.version3
       );
       break;
-    case 'mapTiledImage':
-    case 'map-tiled-image':
-      instance = new MapTiledImage({
-        id: props.id,
-        bounds: props.bounds,
-        worldWidth: props.worldWidth,
-        worldHeight: props.worldHeight,
-        zoom: props.zoom,
-        tileSize: props.tileSize,
-        scaleFactor: props.scaleFactor,
-        tileSource: props.tileSource,
-        tileUrlTemplate: props.tileUrlTemplate,
-        subdomains: props.subdomains,
-        retina: props.retina,
-        region: props.region,
-        maxTiles: props.maxTiles,
-      });
-      break;
-    case 'mapTilePyramid':
-    case 'map-tile-pyramid':
-      instance = new MapTilePyramid(props);
-      break;
-    case 'warpedImage':
-    case 'warped-image':
-      instance = new WarpedImage(props);
-      break;
-    case 'warped-map-layer':
-      instance = new WarpedMapResource(props);
-      break;
     case 'paragraph':
       instance = new Text();
       (instance as Text).text = props.children;
       break;
-    default:
+    default: {
+      const customFactory = customElementFactories.get(type);
+      if (customFactory) {
+        instance = customFactory(props, runtime);
+        break;
+      }
       // throw new Error(`Element <${type} /> not found`);
       return;
+    }
   }
 
   activateEvents(world, props);
@@ -387,7 +376,7 @@ function createInstance(
 function appendChildToContainer(runtime: Runtime, world: any) {
   if (world instanceof World) {
     runtime.world = world;
-  } else if (world instanceof ComparisonHostInstance) {
+  } else if (isComparisonHost(world)) {
     // Comparison attaches in commitMount, after the full scene is committed.
   } else if (world instanceof ZoneHostInstance) {
     world.attachToWorld(runtime.world);
@@ -463,10 +452,10 @@ const reconciler = Reconciler
       finalizeInitialChildren(instance: any) {
         // https://github.com/facebook/react/issues/20271
         // Returning true will trigger commitMount
-        return instance instanceof ComparisonHostInstance || instance?.__handlers;
+        return isComparisonHost(instance) || instance?.__handlers;
       },
       commitMount(instance: any) {
-        if (instance instanceof ComparisonHostInstance) instance.attach();
+        if (isComparisonHost(instance)) instance.attach();
       },
       getChildHostContext() {
         return emptyObject;
@@ -481,22 +470,22 @@ const reconciler = Reconciler
       preparePortalMount() {
         // no-op
       },
-      hideInstance(instance: BaseObject | ComparisonHostInstance) {
-        if (instance instanceof ComparisonHostInstance) { instance.hide(true); return; }
+      hideInstance(instance: BaseObject | ComparisonHostLike) {
+        if (isComparisonHost(instance)) { instance.hide(true); return; }
         if (instance && instance.points) {
           instance.points[0] = 0;
         }
         // @todo these are called when a component is suspended
       },
-      unhideInstance(instance: BaseObject | ComparisonHostInstance, props: any) {
-        if (instance instanceof ComparisonHostInstance) { instance.hide(false); return; }
+      unhideInstance(instance: BaseObject | ComparisonHostLike, props: any) {
+        if (isComparisonHost(instance)) { instance.hide(false); return; }
         if (instance && instance.points) {
           instance.points[0] = 1;
         }
         // @todo these are called when a component is suspended
       },
-      getPublicInstance(instance: BaseObject | ComparisonHostInstance) {
-        return instance instanceof ComparisonHostInstance ? instance.controller : instance;
+      getPublicInstance(instance: BaseObject | ComparisonHostLike) {
+        return isComparisonHost(instance) ? instance.controller : instance;
       },
       hideTextInstance() {
         throw new Error(

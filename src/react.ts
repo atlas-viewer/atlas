@@ -1,3 +1,4 @@
+import './modules/react-reconciler/register-extended';
 export * from './modules/react-reconciler/components/Comparison';
 export * from './modules/react-reconciler/components/ComparisonDivider';
 export * from './modules/react-reconciler/hooks/use-comparison';
