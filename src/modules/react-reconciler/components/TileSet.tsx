@@ -1,3 +1,4 @@
+import { planImageLevels } from '../../iiif/image-levels';
 import React, { ReactNode, useMemo } from 'react';
 import { GetTile } from '../../iiif/shared';
 import { CompositeResourceProps } from '../../../spacial-content';
@@ -17,51 +18,11 @@ export const TileSet: React.FC<{
   renderOptions?: CompositeResourceProps;
 }> = (props) => {
   const scale = props.width / (props.crop?.width || props.tiles.width);
-  const sizes = props.tiles.imageService.sizes || [];
-  const enableThumbnail = props.enableThumbnail;
-  const enableSizes = props.enableSizes;
-  const canonicalId = useMemo(() => {
-    const id = props.tiles.imageService.id || (props.tiles.imageService['@id'] as string);
-    if (id && id.endsWith('/info.json')) {
-      return id.slice(0, -1 * '/info.json'.length);
-    }
-    return id;
-  }, [props.tiles.imageService.id]);
-
-  const tiles = useMemo(() => {
-    const tiles = props.tiles.imageService.tiles || [];
-
-    if (!tiles.length) {
-      const width = props.width;
-      let scaleFactors = [1];
-      let last = 1;
-      while (Math.pow(2, last) < width) {
-        last = last * 2;
-        scaleFactors.push(last);
-      }
-
-      return [
-        // {
-        //   width: 256,
-        //   height: 256,
-        //   scaleFactors: [1, 2, 4, 8],
-        // },
-      ];
-    }
-
-    return tiles;
-  }, [props.tiles.imageService]);
-
-  const isVersion3 = useMemo(() => {
-    const service = props.tiles.imageService;
-    const ctx = service ? service['@context']
-          ? Array.isArray(service['@context'])
-            ? service['@context']
-            : [service['@context']]
-          : [] : [];
-    return ctx.indexOf('http://iiif.io/api/image/3/context.json') !== -1;
-  }, [props.tiles.imageService.id]);
-
+  const { tiles, sizes, base, version3, fallback } = useMemo(
+    () => planImageLevels(props.tiles.imageService, { includeSizes: props.enableSizes }),
+    [props.tiles.imageService, props.enableSizes]
+  );
+  const dimensions = { width: props.tiles.width, height: props.tiles.height };
   return (
     <world-object
       rotation={props.rotation}
@@ -81,7 +42,7 @@ export const TileSet: React.FC<{
         crop={props.crop}
         renderOptions={props.renderOptions}
       >
-        {enableThumbnail && props.tiles.thumbnail ? (
+        {props.enableThumbnail && props.tiles.thumbnail ? (
           <world-image
             priority
             uri={props.tiles.thumbnail.id}
@@ -90,31 +51,21 @@ export const TileSet: React.FC<{
             crop={props.crop}
           />
         ) : null}
-        {enableSizes &&
-          sizes.map((size, n) => (
-            <world-image
-              key={n}
-              uri={`${canonicalId}/full/${size.width},${size.height}/0/default.jpg`}
-              target={{ width: props.tiles.width, height: props.tiles.height }}
-              display={{ width: size.width, height: size.height }}
-              crop={props.crop}
-            />
-          ))}
-        {tiles.map((tile: any) =>
-          (tile.scaleFactors || []).map((size: number) => {
-            return (
-              <tiled-image
-                key={`${props.tiles.imageService.id}-tile-${size}-${tile.width}x${tile.height || tile.width}`}
-                uri={props.tiles.imageService.id}
-                display={{ width: props.tiles.width, height: props.tiles.height }}
-                tile={tile}
-                scaleFactor={size}
-                crop={props.crop}
-                version3={isVersion3}
-              />
-            );
-          })
-        )}
+        {sizes.map(({ display, uri }) => (
+          <world-image key={uri} uri={uri} target={dimensions} display={display} crop={props.crop} />
+        ))}
+        {fallback && <world-image uri={fallback} target={dimensions} display={dimensions} crop={props.crop} />}
+        {tiles.map(({ tile, factor }) => (
+          <tiled-image
+            key={`${base}-tile-${factor}-${tile.width}x${tile.height || tile.width}`}
+            uri={base}
+            display={dimensions}
+            tile={tile}
+            scaleFactor={factor}
+            crop={props.crop}
+            version3={version3}
+          />
+        ))}
       </composite-image>
     </world-object>
   );

@@ -1,0 +1,1180 @@
+diff --git a/packages/theseus-viewer/src/core/workspace/reader-navigation.ts b/packages/theseus-viewer/src/core/workspace/reader-navigation.ts
+new file mode 100644
+index 00000000..8026ea81
+--- /dev/null
++++ b/packages/theseus-viewer/src/core/workspace/reader-navigation.ts
+@@ -0,0 +1,99 @@
++import { regionPopupPadding } from "@/modules/atlas-viewer/region-popup-padding";
++import type { AtlasStore } from "@/modules/atlas-viewer/store";
++import type { LayoutRegion } from "@/site/bookmarks/layout-state";
++import type { StoreApi } from "zustand";
++import type { ViewerNavigationResult } from "./types";
++
++export function fitReaderRegion(
++  store: StoreApi<AtlasStore>,
++  canvasId: string,
++  region: LayoutRegion,
++  signal: AbortSignal,
++): Promise<ViewerNavigationResult> {
++  if (
++    ![region.x, region.y, region.width, region.height].every(Number.isFinite) ||
++    region.width <= 0 ||
++    region.height <= 0
++  ) return Promise.resolve("missing-target");
++  if (signal.aborted) return Promise.resolve("superseded");
++
++  return new Promise((resolve, reject) => {
++    let frame = 0;
++    let fitting: AtlasStore["camera"] = null;
++    let offCamera: (() => void) | undefined;
++    const timeout = setTimeout(() => finish("timeout"), 3000);
++    const offStore = store.subscribe((next, previous) => {
++      if (next.camera !== previous.camera || next.readerCanvasNodes[canvasId] !== previous.readerCanvasNodes[canvasId]) {
++        watchGeometry();
++      }
++    });
++    signal.addEventListener("abort", abort, { once: true });
++
++    function stopWaiting() {
++      clearTimeout(timeout);
++      cancelAnimationFrame(frame);
++      offStore();
++      offCamera?.();
++    }
++    function cleanup() {
++      stopWaiting();
++      signal.removeEventListener("abort", abort);
++    }
++    function finish(result: ViewerNavigationResult) {
++      cleanup();
++      resolve(result);
++    }
++    function abort() {
++      void fitting?.stop();
++      finish("superseded");
++    }
++    function scheduleFit() {
++      if (frame || signal.aborted) return;
++      // The ref may run during commit. Give Atlas a frame to attach the
++      // object and drain queued layout work before applying the fit.
++      frame = requestAnimationFrame(() => {
++        frame = requestAnimationFrame(() => {
++          frame = 0;
++          tryFit();
++        });
++      });
++    }
++    function watchGeometry() {
++      offCamera?.();
++      offCamera = undefined;
++      cancelAnimationFrame(frame);
++      frame = 0;
++      const { camera, readerCanvasNodes } = store.getState();
++      const canvas = readerCanvasNodes[canvasId];
++      if (!camera || !canvas ||
++          ![canvas.width, canvas.height].every((size) => Number.isFinite(size) && size > 0)) return;
++      offCamera = camera.subscribe(scheduleFit);
++      scheduleFit();
++    }
++    function tryFit() {
++      if (signal.aborted) return;
++      const { camera, getRuntime, readerCanvasNodes } = store.getState();
++      const canvas = readerCanvasNodes[canvasId];
++      const padding = regionPopupPadding(getRuntime()?.getRendererScreenPosition());
++      if (!camera || !canvas || !padding || !camera.isMounted(canvas.node)) return;
++
++      stopWaiting();
++      fitting = camera;
++      const sx = region.unit === "percent" ? canvas.width / 100 : 1;
++      const sy = region.unit === "percent" ? canvas.height / 100 : 1;
++      try {
++        void camera.fit({
++          node: canvas.node,
++          region: { x: region.x * sx, y: region.y * sy, width: region.width * sx, height: region.height * sy },
++        }, { padding }).then(
++          (finished) => finish(finished ? "completed" : "unfitted"),
++          (error) => { cleanup(); reject(error); },
++        );
++      } catch (error) {
++        cleanup();
++        reject(error);
++      }
++    }
++    watchGeometry();
++  });
++}
+diff --git a/packages/theseus-viewer/src/core/workspace/runtime.ts b/packages/theseus-viewer/src/core/workspace/runtime.ts
+index 0eb8aa9b..186b1682 100644
+--- a/packages/theseus-viewer/src/core/workspace/runtime.ts
++++ b/packages/theseus-viewer/src/core/workspace/runtime.ts
+@@ -447,7 +447,8 @@ export function createWorkspaceRuntime(
+         // Select by placement, never by URL: two panes may show different canvases of one manifest.
+         const viewer = store.getState().viewers.find((value) => value.paneId === paneId);
+         if (!viewer || viewer.status !== "ready" || viewer.resourceId !== target.resourceId) return false;
+-        await viewer.navigate(target);
++        const result = await viewer.navigate(target);
++        if (result && result !== "completed") return false;
+       }
+       if (
+         disposed ||
+@@ -490,7 +491,8 @@ export function createWorkspaceRuntime(
+       const viewer = matching.find((v) => v.paneId === focusedPaneId) || matching[0];
+       if (viewer) {
+         runtime.restore();
+-        await viewer.navigate(target);
++        const result = await viewer.navigate(target);
++        if (result && result !== "completed") return;
+         if (
+           store.getState().viewers.some((value) => value.paneId === viewer.paneId && value.instance === viewer.instance)
+         ) {
+diff --git a/packages/theseus-viewer/src/core/workspace/types.ts b/packages/theseus-viewer/src/core/workspace/types.ts
+index 149cd38d..21784839 100644
+--- a/packages/theseus-viewer/src/core/workspace/types.ts
++++ b/packages/theseus-viewer/src/core/workspace/types.ts
+@@ -16,6 +16,8 @@ export type ViewerViewIntent =
+   | { type: "paging"; singlePage: boolean }
+   | { type: "sidebar"; sidebar: LayoutSidebarState };
+ 
++export type ViewerNavigationResult = "completed" | "missing-target" | "timeout" | "superseded" | "unfitted";
++
+ export interface WorkspaceViewer {
+   paneId: string;
+   instance: InstanceInterface;
+@@ -32,7 +34,7 @@ export interface WorkspaceViewer {
+   canStep?: { previous: boolean; next: boolean };
+   /** Turn to the next or previous page (or spread), as the viewer's own controls do. */
+   step?(offset: 1 | -1): void;
+-  navigate(target: ViewerTarget): Promise<void>;
++  navigate(target: ViewerTarget): Promise<ViewerNavigationResult | void>;
+   view?: {
+     subscribe(listener: (intent: ViewerViewIntent) => void): () => void;
+     apply(intent: ViewerViewIntent): void;
+diff --git a/packages/theseus-viewer/src/core/workspace/viewer-module.test.tsx b/packages/theseus-viewer/src/core/workspace/viewer-module.test.tsx
+index c8e59d30..3a7c8d2f 100644
+--- a/packages/theseus-viewer/src/core/workspace/viewer-module.test.tsx
++++ b/packages/theseus-viewer/src/core/workspace/viewer-module.test.tsx
+@@ -2,6 +2,8 @@ import type { InstanceInterface } from "@/core/custom-instance";
+ import { createLeftPanelStore } from "@/modules/left-panel/store";
+ // @vitest-environment happy-dom
+ import mitt from "mitt";
++import { World, WorldObject, createCamera } from "@atlas-viewer/atlas";
++import { AtlasContainer } from "@atlas-viewer/atlas/scene";
+ import { act, useEffect } from "react";
+ import { type Root, createRoot } from "react-dom/client";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+@@ -27,6 +29,18 @@ describe("workspace viewer contributions", () => {
+     container.remove();
+   });
+   function setup() {
++    const screen = { width: 900, height: 600 };
++    const world = new World();
++    const fitWorld = vi.fn();
++    const atlasRuntime = {
++      world,
++      getRendererScreenPosition: () => screen,
++      zoomToRegion: fitWorld,
++      addViewportChangeListener: () => () => {},
++      transitionManager: { whenFinished: async () => true, stopTransition: vi.fn() },
++    };
++    const camera = createCamera(atlasRuntime as never);
++    const fit = vi.spyOn(camera, "fit");
+     const definition: WorkspaceModuleDefinition = {
+       id: "test",
+       label: "Test",
+@@ -46,9 +60,9 @@ describe("workspace viewer contributions", () => {
+       vault: { get: () => ({ id: resourcePanel.resource, width: 1000, height: 2000 }) },
+       modules: {
+         atlasViewer: { store: createStore(() => ({
+-          canvasRelativePositions: { canvas: { x: 500, y: 20, width: 1000, height: 2000 } },
+-          getRuntime: vi.fn(),
+-          goToRegion: vi.fn(),
++          readerCanvasNodes: {} as Record<string, { node: WorldObject; width: number; height: number }>,
++          camera,
++          getRuntime: () => atlasRuntime,
+         })) },
+         resourceLoader: { store: createStore(() => ({ resource: { id: resourcePanel.resource } })) },
+         manifestSequence: {
+@@ -63,7 +77,7 @@ describe("workspace viewer contributions", () => {
+         leftPanel: { store: left },
+       },
+     } as unknown as InstanceInterface;
+-    return { runtime, instance, left, base, events };
++    return { runtime, instance, left, base, events, world, screen, fit, fitWorld };
+   }
+   it("adds and removes live sidebars and layers without remounting the viewer", async () => {
+     const { runtime, instance, left, base, events } = setup();
+@@ -164,32 +178,90 @@ describe("workspace viewer contributions", () => {
+     await act(() => sequence.setState({ currentSequenceIndex: 1 }));
+     expect(viewer().canvasIds).toEqual(["c2", "c1"]);
+   });
+-  it("fits a canvas region with screen space for the popup as the viewer gets narrower", async () => {
+-    const { runtime, instance } = setup();
+-    const atlas = instance.modules.atlasViewer!.store!.getState();
+-    const screen = { width: 900, height: 600 };
+-    vi.mocked(atlas.getRuntime).mockReturnValue({ getRendererScreenPosition: () => screen } as never);
++  const selection = {
++    resourceId: resourcePanel.resource,
++    canvasId: "canvas",
++    selector: { type: "BoxSelector" as const, spatial: { unit: "percent" as const, x: 10, y: 20, width: 30, height: 40 } },
++  };
++
++  async function mountViewer(runtime: ReturnType<typeof createWorkspaceRuntime>, instance: InstanceInterface) {
+     function Viewer() {
+       useWorkspaceViewer(runtime, instance, "pane");
+       return null;
+     }
+     await act(() => root.render(<Viewer />));
+-    const viewer = runtime.store.getState().viewers[0]!;
+-    const selection = {
+-      resourceId: resourcePanel.resource,
+-      canvasId: "canvas",
+-      selector: { type: "BoxSelector" as const, spatial: { unit: "percent" as const, x: 10, y: 20, width: 30, height: 40 } },
+-    };
+-    await viewer.navigate(selection);
+-    expect(atlas.goToRegion).toHaveBeenLastCalledWith({
+-      x: 600, y: 420, width: 300, height: 800,
+-      paddingPx: { top: 16, left: 16, right: 328, bottom: 16 },
+-    });
++    return runtime.store.getState().viewers[0]!;
++  }
++
++  it("fits the clipped local region of a rotated node, allowing CSS-pixel popup clearance", async () => {
++    const { runtime, instance, world, screen, fit, fitWorld } = setup();
++    const atlas = instance.modules.atlasViewer!.store!;
++    const node = AtlasContainer.createWithProps({ width: 1000, height: 2000, rotation: 90, transformOrigin: "center" });
++    const parent = AtlasContainer.createWithProps({ x: 500, y: 20, width: 1000, height: 2000, crop: { x: 0, y: 0, width: 500, height: 1000 } });
++    parent.appendChild(node);
++    world.appendChild(parent);
++    atlas.setState({ readerCanvasNodes: { canvas: { node, width: 1000, height: 2000 } } });
++    const viewer = await mountViewer(runtime, instance);
++    await expect(viewer.navigate(selection)).resolves.toBe("completed");
++    expect(fit).toHaveBeenLastCalledWith({
++      node, region: { x: 100, y: 400, width: 300, height: 800 },
++    }, { padding: { top: 16, left: 16, right: 328, bottom: 16 } });
++    expect(fitWorld).toHaveBeenLastCalledWith(
++      { x: 800, y: 620, width: 200, height: 300 }, expect.any(Object),
++    );
+     screen.width = 360;
+-    await viewer.navigate(selection);
+-    expect(atlas.goToRegion).toHaveBeenLastCalledWith({
+-      x: 600, y: 420, width: 300, height: 800,
+-      paddingPx: { top: 16, left: 16, right: 16, bottom: 192 },
++    await expect(viewer.navigate(selection)).resolves.toBe("completed");
++    expect(fit).toHaveBeenLastCalledWith(expect.any(Object), {
++      padding: { top: 16, left: 16, right: 16, bottom: 192 },
++    });
++    expect(await viewer.navigate({
++      ...selection,
++      selector: { ...selection.selector, spatial: { ...selection.selector.spatial, y: 0, height: 5 } },
++    })).toBe("unfitted");
++    expect(fitWorld).toHaveBeenCalledTimes(2);
++  });
++
++  it("cancels A → B → A before delayed geometry can take over", async () => {
++    const { runtime, instance, world, events, fit } = setup();
++    const atlas = instance.modules.atlasViewer!.store!;
++    const sequence = instance.modules.manifestSequence!.store!;
++    sequence.setState({
++      sequence: [[0], [1]],
++      items: [{ id: "canvas", type: "Canvas" }, { id: "b", type: "Canvas" }],
++      setCanvasId: (id: string) => sequence.setState({ currentSequenceIndex: id === "b" ? 1 : 0 }),
+     });
++    const node = WorldObject.createWithProps({ id: "canvas", x: 0, y: 0, width: 1000, height: 2000 });
++    const viewer = await mountViewer(runtime, instance);
++    const first = viewer.navigate(selection);
++    const second = viewer.navigate({ ...selection, canvasId: "b" });
++    const third = viewer.navigate(selection);
++    await expect(first).resolves.toBe("superseded");
++    await expect(second).resolves.toBe("superseded");
++    atlas.setState({ readerCanvasNodes: { canvas: { node, width: 0, height: 0 } } });
++    world.appendChild(node);
++    await new Promise(requestAnimationFrame);
++    expect(fit).not.toHaveBeenCalled();
++    events.emit("atlas.reader-input");
++    atlas.setState({ readerCanvasNodes: { canvas: { node, width: 1000, height: 2000 } } });
++    await expect(third).resolves.toBe("superseded");
++    await new Promise(requestAnimationFrame);
++    expect(fit).not.toHaveBeenCalled();
++    await expect(viewer.navigate(selection)).resolves.toBe("completed");
++    expect(fit).toHaveBeenCalledOnce();
++  });
++
++  it("distinguishes a missing canvas from a geometry timeout", async () => {
++    const { runtime, instance, fit } = setup();
++    const viewer = await mountViewer(runtime, instance);
++    await expect(viewer.navigate({ ...selection, canvasId: "missing" })).resolves.toBe("missing-target");
++    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
++    try {
++      const pending = viewer.navigate(selection);
++      await vi.advanceTimersByTimeAsync(3000);
++      await expect(pending).resolves.toBe("timeout");
++      expect(fit).not.toHaveBeenCalled();
++    } finally {
++      vi.useRealTimers();
++    }
+   });
+ });
+diff --git a/packages/theseus-viewer/src/core/workspace/viewer-module.tsx b/packages/theseus-viewer/src/core/workspace/viewer-module.tsx
+index 9e74a75d..c3c080d9 100644
+--- a/packages/theseus-viewer/src/core/workspace/viewer-module.tsx
++++ b/packages/theseus-viewer/src/core/workspace/viewer-module.tsx
+@@ -1,6 +1,6 @@
+ import type { InstanceInterface } from "@/core/custom-instance";
+ import type { InstanceModule } from "@/core/instance-builder";
+-import { regionPopupPadding } from "@/modules/atlas-viewer/region-popup-padding";
++import { fitReaderRegion } from "./reader-navigation";
+ import type { AtlasViewerModule } from "@/modules/atlas-viewer";
+ import type { LeftPanelModule } from "@/modules/left-panel";
+ import type { LayoutSidebarState } from "@/site/bookmarks/layout-state";
+@@ -9,7 +9,7 @@ import { useEffect } from "react";
+ import { useStore } from "zustand";
+ import { identityKey, panelColor, panelLabel } from "./panel-label";
+ import type { WorkspaceRuntime } from "./runtime";
+-import type { ViewerViewIntent } from "./types";
++import type { ViewerNavigationResult, ViewerViewIntent } from "./types";
+ 
+ /** One stable viewer module delegates rendering to the currently active workspace modules. */
+ export function createWorkspaceViewerModule(runtime: WorkspaceRuntime, paneId: string): InstanceModule {
+@@ -166,6 +166,10 @@ export function useWorkspaceViewer(
+     if (!runtime || !instance || !paneId) return;
+     const unbind = runtime.panels.bind(paneId, instance);
+     let navigation: AbortController | undefined;
++    const cancelNavigation = () => navigation?.abort();
++    const atlas = (instance.modules.atlasViewer as AtlasViewerModule | undefined)?.store;
++    instance.events.on("atlas.reader-input", cancelNavigation);
++    instance.events.on("resource.set", cancelNavigation);
+     const read = () => {
+       const ref = instance.modules.resourceLoader?.store?.getState().resource;
+       const resource = ref
+@@ -224,12 +228,13 @@ export function useWorkspaceViewer(
+         apply(intent) {
+           const sequence = instance.modules.manifestSequence?.store?.getState();
+           if (intent.type === "canvas") {
+-            navigation?.abort();
++            cancelNavigation();
+             const current = sequence?.sequence[sequence.currentSequenceIndex]?.[0];
+             if (current === undefined || sequence?.items[current]?.id !== intent.canvas) {
+               sequence?.setCanvasId(intent.canvas, "room");
+             }
+           } else if (intent.type === "paging") {
++            cancelNavigation();
+             sequence?.setIsPaging(!intent.singlePage, "room");
+           } else {
+             const store = instance.modules.leftPanel?.store;
+@@ -244,6 +249,7 @@ export function useWorkspaceViewer(
+         },
+       },
+       step(offset) {
++        cancelNavigation();
+         const sequence = instance.modules.manifestSequence?.store?.getState();
+         if (offset > 0) sequence?.next();
+         else sequence?.previous();
+@@ -255,64 +261,39 @@ export function useWorkspaceViewer(
+         );
+         pane?.focus({ preventScroll: true });
+       },
+-      async navigate(target) {
+-        navigation?.abort();
+-        navigation = new AbortController();
+-        const signal = navigation.signal;
+-        const sequence = instance.modules.manifestSequence?.store?.getState();
+-        if (target.canvasId && !sequence?.items.some((item: { id: string }) => item.id === target.canvasId)) {
+-          throw new Error("This canvas is no longer part of the resource.");
++      async navigate(target): Promise<ViewerNavigationResult> {
++        cancelNavigation();
++        const { canvasId, selector } = target;
++        if (target.resourceId !== instance.request.id && target.resourceId !== read().resourceId) {
++          return "missing-target";
+         }
+-        if (target.canvasId) sequence?.setCanvasId(target.canvasId);
+-        const region = target.selector?.spatial;
+-        if (!region || !target.canvasId) return;
+-        const canvas = instance.vault.get(target.canvasId) as { width?: number; height?: number };
+-        const pixelRegion =
+-          region.unit === "percent"
+-            ? {
+-                x: (region.x * (canvas.width || 0)) / 100,
+-                y: (region.y * (canvas.height || 0)) / 100,
+-                width: (region.width * (canvas.width || 0)) / 100,
+-                height: (region.height * (canvas.height || 0)) / 100,
+-              }
+-            : region;
+-        // Wait for the chosen canvas to have a mounted coordinate transform.
+-        const atlas = (instance.modules.atlasViewer as AtlasViewerModule | undefined)?.store;
+-        if (!atlas) return;
+-        const navigate = () => {
+-          const state = atlas.getState();
+-          const position = state.canvasRelativePositions[target.canvasId!];
+-          if (!position) return false;
+-          const scale = position.width / (canvas.width || position.width);
+-          const width = pixelRegion.width * scale;
+-          const height = pixelRegion.height * scale;
+-          const paddingPx = regionPopupPadding(state.getRuntime()?.getRendererScreenPosition());
+-          state.goToRegion({
+-            x: position.x + pixelRegion.x * scale,
+-            y: position.y + pixelRegion.y * scale,
+-            width,
+-            height,
+-            ...(paddingPx ? { paddingPx } : { padding: Math.max(width, height) * 0.2 }),
+-          });
+-          return true;
+-        };
+-        if (navigate()) return;
+-        await new Promise<void>((resolve) => {
+-          const finish = () => {
+-            clearTimeout(timeout);
+-            off();
+-            signal.removeEventListener("abort", finish);
+-            resolve();
+-          };
+-          const timeout = setTimeout(finish, 3000);
+-          const off = atlas.subscribe(() => {
+-            if (atlas.getState().canvasRelativePositions[target.canvasId!]) {
+-              finish();
+-              if (!signal.aborted) navigate();
+-            }
++        const sequence = instance.modules.manifestSequence?.store;
++        if (!canvasId) return selector ? "missing-target" : "completed";
++        const state = sequence?.getState();
++        const index = state?.items.findIndex((item: { id: string }) => item.id === canvasId) ?? -1;
++        if (!sequence || !state || index < 0 || !state.sequence.some((spread: number[]) => spread.includes(index))) {
++          return "missing-target";
++        }
++        const request = new AbortController();
++        navigation = request;
++        let offSequence: (() => void) | undefined;
++        try {
++          state.setCanvasId(canvasId);
++          if (request.signal.aborted) return "superseded";
++          const selected = sequence.getState();
++          if (!selected.sequence[selected.currentSequenceIndex]?.includes(index)) return "superseded";
++          offSequence = sequence.subscribe((next) => {
++            if (next.currentSequenceIndex !== selected.currentSequenceIndex ||
++                next.sequence !== selected.sequence || next.items !== selected.items) request.abort();
+           });
+-          signal.addEventListener("abort", finish, { once: true });
+-        });
++          if (!selector) return "completed";
++          if (!atlas) return "missing-target";
++          instance.events.emit("atlas.reader-navigation");
++          return await fitReaderRegion(atlas, canvasId, selector.spatial, request.signal);
++        } finally {
++          offSequence?.();
++          if (navigation === request) navigation = undefined;
++        }
+       },
+     });
+     const report = () => runtime.update(paneId, read());
+@@ -327,7 +308,9 @@ export function useWorkspaceViewer(
+     instance.events.on("resource.ready", report);
+     return () => {
+       unbind();
+-      navigation?.abort();
++      cancelNavigation();
++      instance.events.off("atlas.reader-input", cancelNavigation);
++      instance.events.off("resource.set", cancelNavigation);
+       offSequence?.();
+       offStrategy?.();
+       offTimeline?.();
+diff --git a/packages/theseus-viewer/src/hooks/use-scroll-reading.test.tsx b/packages/theseus-viewer/src/hooks/use-scroll-reading.test.tsx
+new file mode 100644
+index 00000000..a36a899e
+--- /dev/null
++++ b/packages/theseus-viewer/src/hooks/use-scroll-reading.test.tsx
+@@ -0,0 +1,72 @@
++// @vitest-environment happy-dom
++import { act } from "react";
++import { createRoot } from "react-dom/client";
++import { expect, it, vi } from "vitest";
++import { createStore } from "zustand/vanilla";
++import type { Rect } from "@/helpers/scroll-reading";
++import { useScrollReading } from "./use-scroll-reading";
++
++const fixture = vi.hoisted(() => ({ instance: null as unknown }));
++vi.mock("@/core/context", () => ({ useInstance: () => fixture.instance }));
++
++it("pages from the camera destination, and reacts to rendered views and sidebar resize", async () => {
++  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  const root = createRoot(document.createElement("div"));
++  let viewport: Rect = { x: 0, y: 800, width: 100, height: 200 };
++  let destination: Rect | undefined;
++  let publish: ((state: { viewport: Rect }) => void) | undefined;
++  const off = vi.fn();
++  const fit = vi.fn(async (region: Rect) => {
++    destination = region;
++    return true;
++  });
++  const camera = {
++    read: () => ({ viewport }),
++    destination: () => destination,
++    subscribe: (listener: typeof publish) => { publish = listener; return off; },
++    fit,
++  };
++  fixture.instance = {
++    modules: {
++      manifestSequence: {
++        store: createStore(() => ({ scrollLayout: {
++          bounds: { x: 0, y: 0, width: 100, height: 1000 },
++          vertical: true,
++          reverse: true,
++        } })),
++      },
++      atlasViewer: { store: createStore(() => ({ camera, interruptReaderNavigation: vi.fn() })) },
++    },
++  };
++  let reading!: ReturnType<typeof useScrollReading>;
++  function Reader() {
++    reading = useScrollReading();
++    return null;
++  }
++
++  try {
++    await act(() => root.render(<Reader />));
++    expect(reading.atStart).toBe(true);
++    reading.page(1);
++    reading.page(1);
++    expect(fit.mock.calls.map(([region]) => region.y)).toEqual([620, 440]);
++    expect(reading.atStart).toBe(true);
++
++    // The visible content can be identical before and after a sidebar resize.
++    viewport = { x: 0, y: 440, width: 70, height: 200 };
++    destination = undefined;
++    await act(() => publish?.({ viewport }));
++    expect(reading.view).toEqual(viewport);
++    expect(reading.atStart).toBe(false);
++    reading.goToStart(true);
++    expect(fit).toHaveBeenLastCalledWith(
++      { x: 0, y: 1000 - 100 / 0.35, width: 100, height: 100 / 0.35 },
++      { duration: 0 },
++    );
++  } finally {
++    await act(() => root.unmount());
++    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
++  }
++  expect(off).toHaveBeenCalledOnce();
++});
+diff --git a/packages/theseus-viewer/src/hooks/use-scroll-reading.ts b/packages/theseus-viewer/src/hooks/use-scroll-reading.ts
+index fbf5c295..896d5db8 100644
+--- a/packages/theseus-viewer/src/hooks/use-scroll-reading.ts
++++ b/packages/theseus-viewer/src/hooks/use-scroll-reading.ts
+@@ -8,13 +8,13 @@ import {
+   getScrollEdges,
+ } from "@/helpers/scroll-reading";
+ import type { AtlasViewerModule } from "@/modules/atlas-viewer";
+-import type { AtlasStore } from "@/modules/atlas-viewer/store";
++import type { AtlasCamera } from "@atlas-viewer/atlas";
+ import type { ManifestSequenceModule } from "@/modules/manifest-sequence";
+-import { useMemo } from "react";
++import { useEffect, useMemo, useState } from "react";
+ import { useStore } from "zustand";
+ import { createStore } from "zustand/vanilla";
+ 
+-const noViewports = createStore<Pick<AtlasStore, "canvasViewports">>(() => ({ canvasViewports: {} }));
++const noCamera = createStore<{ camera: AtlasCamera | null }>(() => ({ camera: null }));
+ 
+ /**
+  * Reading controls for a continuous manifest (a scroll): start at its start, then page through it. `layout` is null
+@@ -25,14 +25,26 @@ export function useScrollReading() {
+   const sequenceStore = instance.modules.manifestSequence.store;
+   const atlasStore = instance.modules.atlasViewer?.store;
+   const layout = useStore(sequenceStore, (state) => state.scrollLayout);
+-  // Re-evaluate as the view moves: Atlas publishes the visible part of each Canvas whenever it changes.
+-  const viewports = useStore((atlasStore ?? noViewports) as typeof noViewports, (state) => state.canvasViewports);
++  const camera = useStore(atlasStore ?? noCamera, (state) => state.camera);
++  const [view, setView] = useState<Rect | null>(null);
++  useEffect(() => {
++    if (!layout || !camera) {
++      setView(null);
++      return;
++    }
++    setView(camera.read().viewport);
++    return camera.subscribe(({ viewport }) => setView(viewport));
++  }, [camera, layout]);
+ 
+   return useMemo(() => {
+-    const getView = () => atlasStore?.getState().getViewport() ?? null;
+-    const goTo = (region: Rect, immediate?: boolean) =>
+-      atlasStore?.getState().goToRegion({ ...region, padding: 0, immediate });
+-    const view = layout ? (getView()?.current ?? null) : null;
++    const goTo = (region: Rect, immediate?: boolean) => {
++      atlasStore?.getState().interruptReaderNavigation();
++      void camera?.fit(region, immediate ? { duration: 0 } : undefined);
++    };
++    const readAspect = () => {
++      const viewport = camera?.read().viewport;
++      return viewport && viewport.height > 0 ? viewport.width / viewport.height : 1;
++    };
+     const edges = layout && view ? getScrollEdges(layout, view) : { atStart: true, atEnd: false };
+ 
+     return {
+@@ -42,22 +54,21 @@ export function useScrollReading() {
+       ...edges,
+       /** Back to the start of the scroll, at reading size. */
+       goToStart(immediate?: boolean) {
+-        const view = getView();
+-        if (layout && view) goTo(getReadingRegion(layout, view.aspect), immediate);
++        if (layout && camera) goTo(getReadingRegion(layout, readAspect()), immediate);
+       },
+       /** A page further into the scroll (1) or back (-1). */
+       page(direction: 1 | -1) {
+-        const view = getView();
+-        if (layout && view) goTo(getPageRegion(layout, view.target, direction));
++        if (layout && camera) {
++          const from = camera.destination() ?? camera.read().viewport;
++          goTo(getPageRegion(layout, from, direction));
++        }
+       },
+       /** The start of one Canvas, at reading size. */
+       goToCanvas(canvasId: string) {
+-        const view = getView();
+         const { items, regionSequence } = sequenceStore.getState();
+         const rect = regionSequence[items.findIndex((item) => item.id === canvasId)];
+-        if (layout && view && rect) goTo(getReadingRegion(layout, view.aspect, getLeadingEdge(layout, rect)));
++        if (layout && camera && rect) goTo(getReadingRegion(layout, readAspect(), getLeadingEdge(layout, rect)));
+       },
+     };
+-    // `viewports` is the trigger: it is not read, but the edges above depend on where the view is now.
+-  }, [atlasStore, sequenceStore, layout, viewports]);
++  }, [atlasStore, sequenceStore, layout, view, camera]);
+ }
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.lifecycle.test.tsx b/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.lifecycle.test.tsx
+index 935746d9..7e317569 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.lifecycle.test.tsx
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.lifecycle.test.tsx
+@@ -5,6 +5,7 @@ import { createStore } from "zustand/vanilla";
+ import { afterEach, expect, it, vi } from "vitest";
+ import { AtlasViewer } from "./AtlasViewer";
+ import { readFileSync } from "node:fs";
++import mitt from "mitt";
+ 
+ const state = vi.hoisted(() => ({ instance: null as any, viewerProps: null as any, mounts: 0 }));
+ vi.mock("@/core/context", () => ({ InstanceContext: createContext(null), useInstance: () => state.instance }));
+@@ -49,10 +50,12 @@ async function fixture(embedded = false) {
+   }));
+   const resource = createStore(() => ({ request: { startCanvasId: "a", startCanvasSelector: { spatial: { x: 10, y: 20, width: 100, height: 200 } } } }));
+   state.mounts = 0;
++  const events = mitt();
+   state.instance = {
+     isEmbedded: embedded,
++    events,
+     modules: {
+-      atlasViewer: { store: createStore(() => ({ mode: "explore", setAtlasRuntime: vi.fn(), canvasRelativePositions: {} })) },
++      atlasViewer: { store: createStore(() => ({ mode: "explore", setAtlasRuntime: vi.fn(), canvasRelativePositions: {}, interruptReaderNavigation: () => events.emit("atlas.reader-input") })) },
+       resourceLoader: { store: resource },
+       manifestSequence: { store: sequence },
+       renderingStrategy: { store: createStore(() => ({ renderingStrategies: { a: { type: "images" }, b: { type: "images" } } })) },
+@@ -71,7 +74,13 @@ async function fixture(embedded = false) {
+     });
+   };
+   const flush = () => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0); } };
+-  return { runtime, host, next, frames, flush };
++  const back = async () => {
++    await act(async () => {
++      resource.setState({ request: { startCanvasId: "a", startCanvasSelector: { spatial: { x: 10, y: 20, width: 100, height: 200 } } } });
++      sequence.setState({ currentSequenceIndex: 0 });
++    });
++  };
++  return { runtime, host, next, back, frames, flush };
+ }
+ 
+ it("preserves the Atlas mount while resetting the selected region for a new canvas", async () => {
+@@ -82,7 +91,8 @@ it("preserves the Atlas mount while resetting the selected region for a new canv
+   await act(async () => f.host.querySelector('[data-testid="atlas"]')!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+   await f.next();
+   expect(state.mounts).toBe(1);
+-  expect(state.viewerProps.resourceTransitionKey).toBe("b");
++  expect(state.viewerProps.resourceTransitionKey).toContain('"b"');
++  expect(state.viewerProps.readyResetKey).toBeUndefined();
+   await act(async () => state.viewerProps.onReady());
+   f.flush();
+   expect(f.runtime.world.gotoRegion).toHaveBeenLastCalledWith(expect.objectContaining({ x: 30, y: 40 }));
+@@ -123,3 +133,19 @@ it("keeps the embedded image loader out of document flow and hides it when Atlas
+   expect(getComputedStyle(loader).visibility).toBe("hidden");
+   expect(state.mounts).toBe(1);
+ });
++
++it("ignores readiness from an earlier A after A → B → A and preserves framing after input", async () => {
++  const f = await fixture();
++  const firstReady = state.viewerProps.onReady;
++  await f.next();
++  await f.back();
++  await act(async () => firstReady());
++  expect(f.frames.size).toBe(0);
++  await act(async () => state.viewerProps.onReady());
++  expect(f.frames.size).toBe(1);
++  await act(async () => f.host.querySelector('[data-testid="atlas"]')!.dispatchEvent(new Event("wheel", { bubbles: true })));
++  expect(f.frames.size).toBe(0);
++  await act(async () => state.viewerProps.onReady());
++  f.flush();
++  expect(f.runtime.world.gotoRegion).not.toHaveBeenCalled();
++});
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.tsx b/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.tsx
+index 8c3eebf7..5c13cce8 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.tsx
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/AtlasViewer.tsx
+@@ -146,15 +146,42 @@ export function AtlasViewer({
+     // Ease from covering the frame to showing the whole image once the visitor opts in to interacting.
+     if (coverReleased) fitToFrameRef.current();
+   }, [coverReleased]);
+-  const [imageReadyFor, setImageReadyFor] = useState("");
+-  const activeImageKey = useRef(imageKey);
+-  activeImageKey.current = imageKey;
++  const scene = useMemo(() => ({}), [imageKey, manifest?.id, viewerRequest, webglEnabled]);
++  const [imageReadyFor, setImageReadyFor] = useState<typeof scene>();
++  const activeScene = useRef<typeof scene | undefined>(scene);
++  const readerFraming = useRef(false);
++  const markReaderFraming = useCallback(() => {
++    readerFraming.current = true;
++    visitorMoved.current = true;
++    cancelAnimationFrame(initialRegionFrame.current);
++  }, []);
++  useLayoutEffect(() => {
++    const sequenceStore = instance.modules.manifestSequence.store;
++    const off = sequenceStore.subscribe((next, previous) => {
++      if (next.currentSequenceIndex !== previous.currentSequenceIndex ||
++          next.sequence !== previous.sequence || next.items !== previous.items) {
++        readerFraming.current = false;
++        cancelAnimationFrame(initialRegionFrame.current);
++      }
++    });
++    instance.events.on("atlas.reader-input", markReaderFraming);
++    instance.events.on("atlas.reader-navigation", markReaderFraming);
++    return () => {
++      off();
++      instance.events.off("atlas.reader-input", markReaderFraming);
++      instance.events.off("atlas.reader-navigation", markReaderFraming);
++    };
++  }, [instance, markReaderFraming]);
+   useLayoutEffect(() => {
+     // The Atlas runtime survives canvas changes; presentation state belongs to each canvas selection.
+-    visitorMoved.current = false;
++    activeScene.current = scene;
++    visitorMoved.current = readerFraming.current;
+     initialRegionApplied.current = false;
+-    return () => cancelAnimationFrame(initialRegionFrame.current);
+-  }, [imageKey]);
++    return () => {
++      activeScene.current = undefined;
++      cancelAnimationFrame(initialRegionFrame.current);
++    };
++  }, [scene]);
+   useLayoutEffect(() => {
+     const element = viewerContainer.current;
+     if (!element || !instance.isEmbedded) return;
+@@ -272,7 +299,7 @@ export function AtlasViewer({
+   const onCreated = useCallback(
+     (preset: { runtime: Runtime }) => {
+       runtime.current = preset.runtime;
+-      visitorMoved.current = false;
++      visitorMoved.current = readerFraming.current;
+       initialRegionApplied.current = false;
+       setAtlasRuntime(preset.runtime);
+     },
+@@ -305,6 +332,9 @@ export function AtlasViewer({
+           const moveBy = Math.min(x2 - x1, y2 - y1) * 0.1;
+           let newTarget: [number, number, number, number, number] | null = null;
+ 
++          if (["=", "-", "0", "ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(e.key)) {
++            atlasViewerStore.getState().interruptReaderNavigation();
++          }
+           switch (e.key) {
+             case "=": {
+               runtime.current.world?.zoomIn();
+@@ -450,25 +480,21 @@ export function AtlasViewer({
+     <ErrorBoundary fallbackRender={(err) => <div>ERROR: {err.error}</div>}>
+       <ScrollInteractionBoundary
+         enabled={instance.isEmbedded && instanceConfig.scrollToZoom === "interact" && imageInteraction}
+-        ready={imageReadyFor === imageKey}
+-        onActivate={() => setCoverReleasedFor(activeImageKey.current)}
++        ready={imageReadyFor === scene}
++        onActivate={() => setCoverReleasedFor(imageKey)}
+       >
+         <div
+           ref={viewerContainer}
+           data-theseus-atlas={scopeId}
+           className="relative h-full w-full"
+-          onPointerDownCapture={() => {
+-            visitorMoved.current = true;
+-          }}
+-          onWheelCapture={() => {
+-            visitorMoved.current = true;
+-          }}
++          onPointerDownCapture={atlasViewerStore.getState().interruptReaderNavigation}
++          onWheelCapture={atlasViewerStore.getState().interruptReaderNavigation}
+         >
+           {instance.isEmbedded && (strategy?.type === "images" || currentCanvases.length > 1) ? (
+             <div
+               className="theseus-embed-image-loading"
+-              data-ready={String(imageReadyFor === imageKey)}
+-              aria-hidden={imageReadyFor === imageKey}
++              data-ready={String(imageReadyFor === scene)}
++              aria-hidden={imageReadyFor === scene}
+             >
+               <EmbedLoadingPlaceholder theme={instance.root?.dataset.theme || "default"} />
+             </div>
+@@ -493,7 +519,7 @@ export function AtlasViewer({
+                 className="h-full w-full"
+                 background={atlasBackground}
+                 onReady={() => {
+-                  if (activeImageKey.current !== imageKey) return;
++                  if (activeScene.current !== scene) return;
+                   // Wait for Atlas's initial layout and home positioning before applying canvas-local coordinates.
+                   const requestedRegion = getInitialCanvasRegion(
+                     canvasLayoutPositions,
+@@ -509,7 +535,7 @@ export function AtlasViewer({
+                     // Ready is emitted while Atlas is still draining its layout events. Apply after that frame so
+                     // a queued world-size recalculation cannot immediately home over the selected region.
+                     initialRegionFrame.current = requestAnimationFrame(() => {
+-                      if (runtime.current !== current || activeImageKey.current !== imageKey || visitorMoved.current)
++                      if (runtime.current !== current || activeScene.current !== scene || visitorMoved.current)
+                         return;
+                       current.updateRendererScreenPosition();
+                       const startCanvas = canvasLayoutPositions.find((canvas) => canvas.id === viewerRequest?.startCanvasId);
+@@ -530,11 +556,10 @@ export function AtlasViewer({
+                     // The first frame can be ready after the container settled, when there was nothing to fit yet.
+                     fitToFrame();
+                   }
+-                  setImageReadyFor(imageKey);
++                  setImageReadyFor(scene);
+                   onViewportReady?.();
+                 }}
+-                readyResetKey={imageKey}
+-                resourceTransitionKey={imageKey}
++                resourceTransitionKey={JSON.stringify([manifest?.id, currentCanvases.map((canvas) => canvas.id)])}
+                 homeCover={imageCover}
+                 containerProps={{ className: "w-full h-full z-10" }}
+                 key={webglEnabled ? "webgl" : "canvas"}
+@@ -558,7 +583,7 @@ export function AtlasViewer({
+                       };
+                       return (
+                         <CanvasContext key={canvas.id} canvas={canvas.id}>
+-                          <RenderCanvas first={idx === 0} x={position.x} y={position.y} />
++                          <RenderCanvas first={idx === 0} x={position.x} y={position.y} registerReaderNode />
+                         </CanvasContext>
+                       );
+                     })}
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/RenderCanvas.tsx b/packages/theseus-viewer/src/modules/atlas-viewer/RenderCanvas.tsx
+index 4ed65832..e89036fa 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/RenderCanvas.tsx
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/RenderCanvas.tsx
+@@ -7,7 +7,7 @@ import { AudioArtwork } from "../../components/AudioArtwork";
+ import { ViewerControls } from "../../components/ViewerControls";
+ import { useInstance } from "../../core/context";
+ import { ComplexTimelineControls } from "../../components/ComplexTimelineControls";
+-import { Fragment, useEffect } from "react";
++import { Fragment, useCallback, useEffect, useRef } from "react";
+ import type { AnnotationsModule } from "../annotations";
+ import type { LeftPanelModule } from "../left-panel";
+ import type { ManifestSequenceModule } from "../manifest-sequence";
+@@ -15,13 +15,25 @@ import { RegionMarks } from "./components/RegionMarks";
+ import { InternalRenderCanvas } from "../rendering-strategy/components/InternalRenderCanvas";
+ import type { ResourceLoaderModule } from "../resource-loader";
+ import type { AtlasViewerModule } from ".";
++import type { WorldObject } from "@atlas-viewer/atlas";
+ 
+-export function RenderCanvas({ x, first, y = 0 }: { x: number; first?: boolean; y?: number }) {
++export function RenderCanvas({
++  x, first, y = 0, registerReaderNode,
++}: { x: number; first?: boolean; y?: number; registerReaderNode?: boolean }) {
+   const instance =
+     useInstance<
+       [AtlasViewerModule, AnnotationsModule, LeftPanelModule, ManifestSequenceModule, ResourceLoaderModule]
+     >();
+   const canvas = useCanvas();
++  const atlasStore = instance.modules.atlasViewer.store;
++  const { id, width, height } = canvas ?? {};
++  const unregister = useRef<(() => void) | undefined>(undefined);
++  const readerCanvasRef = useCallback((node: WorldObject | null) => {
++    unregister.current?.();
++    unregister.current = node && id && width !== undefined && height !== undefined
++      ? atlasStore.getState().registerReaderCanvasNode(id, { node, width, height })
++      : undefined;
++  }, [atlasStore, id, width, height]);
+   const hasAudioArtwork = !!(
+     canvas?.thumbnail.length ||
+     [canvas?.accompanyingContainer, canvas?.placeholderContainer].some((container) => container?.type === "Canvas")
+@@ -69,6 +81,10 @@ export function RenderCanvas({ x, first, y = 0 }: { x: number; first?: boolean;
+     });
+   });
+ 
++  useEffect(() => {
++    if (canvas && registerReaderNode) atlasStore.getState().reset();
++  }, [atlasStore, canvas, registerReaderNode]);
++
+   useEffect(() => {
+     if (canvas) {
+       setCanvasRelativePosition(canvas.id, { x, y, width: canvas.width, height: canvas.height });
+@@ -82,6 +98,7 @@ export function RenderCanvas({ x, first, y = 0 }: { x: number; first?: boolean;
+     <InternalRenderCanvas
+       key={canvas?.id}
+       x={x}
++      readerCanvasRef={registerReaderNode ? readerCanvasRef : undefined}
+       y={y}
+       renderViewerControls={
+         first
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/reader-canvas-registration.test.tsx b/packages/theseus-viewer/src/modules/atlas-viewer/reader-canvas-registration.test.tsx
+new file mode 100644
+index 00000000..234ebe41
+--- /dev/null
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/reader-canvas-registration.test.tsx
+@@ -0,0 +1,45 @@
++// @vitest-environment happy-dom
++import { ReactAtlas, Runtime, StaticRenderer, World, type WorldObject } from "@atlas-viewer/atlas";
++import { act } from "react";
++import { CanvasWorldObject } from "react-iiif-vault/canvas-panel/scene";
++import { CanvasContext, StrategyReactContext, Vault4, VaultProvider } from "react-iiif-vault/presentation-4";
++import { expect, it } from "vitest";
++
++it("registers the live Vault scene world object and clears the ref on unmount", async () => {
++  const id = "https://example.org/canvas";
++  const vault = new Vault4();
++  const manifestId = "https://example.org/manifest";
++  vault.loadManifestSync(manifestId, {
++    id: manifestId, type: "Manifest", label: { en: ["A book"] },
++    items: [{ id, type: "Canvas", width: 1000, height: 2000, items: [] }],
++  });
++  const renderer = new StaticRenderer(document.createElement("div"));
++  const world = new World(1000, 2000);
++  const runtime = new Runtime(renderer, world, { x: 0, y: 0, width: 1000, height: 2000, scale: 1 });
++  runtime.stop();
++  let node: WorldObject | null = null;
++  const setNode = (value: WorldObject | null) => { node = value; };
++  const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  try {
++    await act(async () => {
++      ReactAtlas.render(
++        <VaultProvider vault={vault}>
++          <CanvasContext canvas={id}>
++            <StrategyReactContext.Provider value={{ strategy: { type: "empty" }, choices: null } as never}>
++              <CanvasWorldObject x={500} y={20} keepCanvasScale events={{ ref: setNode }} />
++            </StrategyReactContext.Provider>
++          </CanvasContext>
++        </VaultProvider>,
++        runtime,
++      );
++    });
++    expect(node).toMatchObject({ x: 500, y: 20, width: 1000, height: 2000 });
++    expect(world.getObjects()).toContain(node);
++    await act(async () => { ReactAtlas.unmountComponentAtNode(runtime); });
++    expect(node).toBeNull();
++  } finally {
++    globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
++    runtime.dispose();
++  }
++});
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/region-popup-padding.ts b/packages/theseus-viewer/src/modules/atlas-viewer/region-popup-padding.ts
+index 6d269621..a67f8544 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/region-popup-padding.ts
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/region-popup-padding.ts
+@@ -1,6 +1,6 @@
+ /** Leave room beside the region for the note, or below it in a narrow viewer. */
+ export function regionPopupPadding(viewport: { width: number; height: number } | null | undefined) {
+-  if (!viewport || viewport.width <= 0 || viewport.height <= 0) return undefined;
++  if (!viewport || ![viewport.width, viewport.height].every((size) => Number.isFinite(size) && size > 0)) return undefined;
+   const { width, height } = viewport;
+   const horizontalGutter = Math.min(16, width * 0.1);
+   const verticalGutter = Math.min(16, height * 0.1);
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/store.test.ts b/packages/theseus-viewer/src/modules/atlas-viewer/store.test.ts
+index 3d0069ae..f24e637a 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/store.test.ts
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/store.test.ts
+@@ -199,6 +199,7 @@ it("keeps navigator suppression active until the final map overlay closes", () =
+ it("pauses the navigator renderer itself and restores it after the final overlay", () => {
+   const store = createAtlasStore({ events: mitt() as any });
+   const navigator = Object.create(HomeNavigatorRenderer.prototype) as HomeNavigatorRenderer;
++  Object.assign(navigator, { canvas: { width: 100, height: 100 } });
+   const renderer = new CompositeRenderer([navigator]);
+   store.getState().setAtlasRuntime({ renderer, world: { addLayoutSubscriber: () => () => {} } } as any);
+   const { setMapOverlayActive } = store.getState();
+diff --git a/packages/theseus-viewer/src/modules/atlas-viewer/store.ts b/packages/theseus-viewer/src/modules/atlas-viewer/store.ts
+index 68c7ea3c..aa8a0d36 100644
+--- a/packages/theseus-viewer/src/modules/atlas-viewer/store.ts
++++ b/packages/theseus-viewer/src/modules/atlas-viewer/store.ts
+@@ -1,5 +1,5 @@
+ import { polygonToBoundingBox } from "@/helpers/polygon-to-bounding-box";
+-import { CompositeRenderer, HomeNavigatorRenderer, type Runtime, type ViewerMode } from "@atlas-viewer/atlas";
++import { type AtlasCamera, CompositeRenderer, HomeNavigatorRenderer, type Runtime, type WorldObject, createCamera } from "@atlas-viewer/atlas";
+ import type { AnnotationTarget, SvgSelector } from "@iiif/parser/presentation-3/types";
+ import type { Emitter, Handler } from "mitt";
+ import { type InputShape, type RenderState, type SlowState, createHelper } from "polygon-editor";
+@@ -30,7 +30,13 @@ export type ViewerNavigationAdapter = {
+ 
+ type ViewerRect = { x: number; y: number; width: number; height: number };
+ 
++export type ReaderCanvasNode = { node: WorldObject; width: number; height: number };
++
+ export type AtlasStore = VaultAtlasStore & {
++  camera: AtlasCamera | null;
++  readerCanvasNodes: Record<string, ReaderCanvasNode>;
++  registerReaderCanvasNode: (canvasId: string, entry: ReaderCanvasNode) => () => void;
++  interruptReaderNavigation: () => void;
+   homePosition: { canvasId: string; region: ViewerRect & { unit?: string } } | null;
+   /** Map regions mounted in Atlas, including overlays that are currently switched off. */
+   availableMapOverlays: string[];
+@@ -82,6 +88,8 @@ export type AtlasStoreEvents = {
+     height: number;
+     zoom: number;
+   };
++  "atlas.reader-input": undefined;
++  "atlas.reader-navigation": undefined;
+   "atlas.ready": { runtime: Runtime };
+   "atlas.annotation-completed": AnnotationResponse;
+   "atlas.annotation-request": { id: string };
+@@ -218,6 +226,17 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+       polygonState: defaultSlowState,
+       toolRestrictions: null,
+       navigationAdapter: null,
++      camera: null,
++      readerCanvasNodes: {},
++      registerReaderCanvasNode: (canvasId: string, entry: ReaderCanvasNode) => {
++        set((state) => ({ readerCanvasNodes: { ...state.readerCanvasNodes, [canvasId]: entry } }));
++        return () => set((state) =>
++          state.readerCanvasNodes[canvasId] === entry
++            ? { readerCanvasNodes: removeRequest(state.readerCanvasNodes, canvasId) }
++            : state
++        );
++      },
++      interruptReaderNavigation: () => events.emit("atlas.reader-input"),
+       preloadSequence: () => {},
+       setSequencePreloader: (preloadSequence: (direction: -1 | 1) => void) => set({ preloadSequence }),
+ 
+@@ -436,11 +455,13 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+       },
+ 
+       setAtlasRuntime: (newRuntime: Runtime) => {
++        if (runtime === newRuntime) return;
+         runtime = newRuntime;
++        set({ camera: createCamera(newRuntime) });
+         setMapNavigatorIdle(get().activeMapOverlays.length > 0);
+         events.emit("atlas.ready", { runtime: newRuntime });
+ 
+-        runtime.world.addLayoutSubscriber((ev, data) => {
++        const offLayout = newRuntime.world.addLayoutSubscriber((ev) => {
+           if (ev === "event-activation" || ev === "zoom-to" || ev === "go-home") {
+             if (runtime?._lastGoodScale && !Number.isNaN(runtime._lastGoodScale)) {
+               helper.setScale(1 / runtime._lastGoodScale);
+@@ -448,27 +469,28 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+           }
+         });
+ 
+-        // @todo set up events etc.
++        newRuntime.onDispose?.(() => {
++          offLayout();
++          if (runtime === newRuntime) get().clearAtlasRuntime();
++        });
+       },
+ 
+       clearAtlasRuntime: () => {
+         runtime = null;
+-        set({ stableViewport: null });
++        set({ stableViewport: null, camera: null });
+       },
+ 
+       getRuntime: () => runtime,
+ 
+       getViewport: () => {
+-        if (!runtime) return null;
+-        const current = { x: runtime.x, y: runtime.y, width: runtime.width, height: runtime.height };
+-        const manager = runtime.transitionManager;
+-        const points = (manager && !manager.pendingTransition.done ? manager.pendingTransition.to : runtime.target) as
+-          | [number, number, number, number, number]
+-          | undefined;
+-        const target = points
+-          ? { x: points[1], y: points[2], width: points[3] - points[1], height: points[4] - points[2] }
+-          : current;
+-        return { current, target, aspect: current.height > 0 ? current.width / current.height : 1 };
++        const camera = get().camera;
++        if (!camera) return null;
++        const { viewport: current } = camera.read();
++        return {
++          current,
++          target: camera.destination() ?? current,
++          aspect: current.height > 0 ? current.width / current.height : 1,
++        };
+       },
+ 
+       goToRegion: (region: Parameters<AtlasStore["goToRegion"]>[0]) => {
+@@ -523,6 +545,7 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+       },
+ 
+       zoomIn: () => {
++        get().interruptReaderNavigation();
+         const adapter = get().navigationAdapter;
+         if (adapter) {
+           adapter.zoomIn();
+@@ -532,6 +555,7 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+       },
+ 
+       zoomOut: () => {
++        get().interruptReaderNavigation();
+         const adapter = get().navigationAdapter;
+         if (adapter) {
+           adapter.zoomOut();
+@@ -541,6 +565,7 @@ export function createAtlasStore({ events, onDispose }: CreateAtlasStoreProps) {
+       },
+ 
+       goHome: () => {
++        get().interruptReaderNavigation();
+         const state = get();
+         const adapter = state.navigationAdapter;
+         const home = state.homePosition;
+diff --git a/packages/theseus-viewer/src/modules/rendering-strategy/components/InternalRenderCanvas.tsx b/packages/theseus-viewer/src/modules/rendering-strategy/components/InternalRenderCanvas.tsx
+index 7b71b442..a16447c8 100644
+--- a/packages/theseus-viewer/src/modules/rendering-strategy/components/InternalRenderCanvas.tsx
++++ b/packages/theseus-viewer/src/modules/rendering-strategy/components/InternalRenderCanvas.tsx
+@@ -27,6 +27,8 @@ import {
+   CanvasWorldObject,
+   RenderAnnotationEditing,
+ } from "react-iiif-vault/presentation-4";
++import { CanvasWorldObject as SceneCanvasWorldObject } from "react-iiif-vault/canvas-panel/scene";
++import type { WorldObject } from "@atlas-viewer/atlas";
+ import { lazy, Suspense, useMemo, useState, useRef, useLayoutEffect } from "react";
+ import { hasStaticPaintedText } from "../static-painted-text";
+ import { RenderPaintedText } from "./RenderPaintedText";
+@@ -37,6 +39,7 @@ export function InternalRenderCanvas({
+   x,
+   y,
+   alwaysShowBackground,
++  readerCanvasRef,
+   renderViewerControls,
+   viewControlsDeps,
+   mediaControlsDeps,
+@@ -47,6 +50,7 @@ export function InternalRenderCanvas({
+   x?: number;
+   y?: number;
+   alwaysShowBackground?: boolean;
++  readerCanvasRef?: (node: WorldObject | null) => void;
+   renderViewerControls?: (strat: any) => any;
+   viewControlsDeps?: any[];
+   renderMediaControls?: (strat: any) => any;
+@@ -133,7 +137,9 @@ export function InternalRenderCanvas({
+     [paired, strategy, videoPrimary, pipVisible, renderComplexTimelineControls, viewport]
+   );
+ 
+-  const keepCanvasScale = true;
++  // Vault's presentation wrapper supplies its own events. The scene component
++  // passes the ref to the actual world object and retains Vault's scene context.
++  const CanvasObject = readerCanvasRef ? SceneCanvasWorldObject : CanvasWorldObject;
+ 
+   if (!canvas || !strategy) {
+     return null;
+@@ -143,7 +149,7 @@ export function InternalRenderCanvas({
+     <ControlsReactContext.Provider value={controls as any}>
+       <StrategyReactContext.Provider value={context}>
+         <StaticTimelineViewport locked={strategy.type === "complex-timeline"} />
+-        <CanvasWorldObject keepCanvasScale={keepCanvasScale} x={x} y={y}>
++        <CanvasObject keepCanvasScale x={x} y={y} events={readerCanvasRef ? { ref: readerCanvasRef } : undefined}>
+           <RenderEmptyStrategy
+             alwaysShowBackground={alwaysShowBackground}
+             // backgroundStyle={backgroundStyle}
+@@ -168,7 +174,7 @@ export function InternalRenderCanvas({
+           {paired && (
+             <TimelinePictureInPicture strategy={strategy as any} canvasId={canvas.id} videoPrimary={videoPrimary} />
+           )}
+-        </CanvasWorldObject>
++        </CanvasObject>
+         {strategy.type === "media" && strategy.media.type === "Sound" ? null : <RenderAccompanyingCanvas />}
+       </StrategyReactContext.Provider>
+     </ControlsReactContext.Provider>

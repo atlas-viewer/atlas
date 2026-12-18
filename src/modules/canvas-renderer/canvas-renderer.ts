@@ -1,3 +1,6 @@
+import { mapPoint, type Matrix } from '../../core/container-geometry';
+import { createTileKey } from '../shared/tile-key';
+import { applyCanvasComposition } from './apply-canvas-composition';
 import type { LayerContext } from '../comparison/geometry';
 import type { PaintSelectionOptions } from '../../world-objects/paint';
 import type { Strand } from '@atlas-viewer/dna';
@@ -11,17 +14,17 @@ import { SingleImage } from '../../spacial-content/single-image';
 import type { SpacialContent } from '../../spacial-content/spacial-content';
 import { TiledImage } from '../../spacial-content/tiled-image';
 import { isWarpedImage } from '../../spacial-content/warped-image';
-import type { WarpMeshTile } from '../maps/warped/mesh';
+import { drawWarpedTile } from './draw-warped-tile';
 import type { HookOptions } from '../../standalone';
 import type { PositionPair } from '../../types';
 import { getZoneConstrainedBounds } from '../../utility/get-zone-constrained-bounds';
-import { distance } from '../../utils';
 import type { World } from '../../world';
 import type { Paint, Paintable, WorldObject } from '../../world-objects';
 import { buildCssFilter } from '../shared/build-css-filter';
 import type { AtlasImageLoadErrorEvent, AtlasImageLoadedEvent } from '../shared/image-load-events';
 import { getRetryDelayMs, type ImageLoadingConfig, resolveImageLoadingConfig } from '../shared/image-loading-config';
 import { ImageRequestPool, isImageRequestCancelledError } from '../shared/image-request-pool';
+import type { ImageResourceStore } from '../shared/image-resource-store';
 import type { AtlasReadyResetReason } from '../shared/ready-events';
 
 const shadowRegex =
@@ -39,10 +42,13 @@ export type CanvasRendererOptions = {
   box?: boolean;
   polygon?: boolean;
   lruCache?: boolean;
+  /** Estimated RGBA bytes retained between frames. Visible tiles are protected. */
+  maxCanvasCacheBytes?: number;
   paintImages?: boolean;
   shouldPaintImage?: (paint: SingleImage | TiledImage, index: number) => boolean;
   readiness?: 'first-meaningful-paint' | 'immediate';
   imageLoading?: Partial<ImageLoadingConfig>;
+  imageResourceStore?: ImageResourceStore;
   onImageError?: (event: AtlasImageLoadErrorEvent) => void;
   onImageLoaded?: (event: AtlasImageLoadedEvent) => void;
 };
@@ -203,6 +209,7 @@ export function needsSmoothing(
 }
 
 export class CanvasRenderer implements Renderer {
+  readonly supportsCompositionContext = true;
   readonly supportsViewportClip = true;
   /**
    * Optional debug hook, set by tests/tooling, fired whenever a loaded tile
@@ -309,6 +316,9 @@ export class CanvasRenderer implements Renderer {
   private frameCanvasKeys = new Set<string>();
   invalidated: string[] = [];
   fallbackRevealTimeout: ReturnType<typeof setTimeout> | null = null;
+  private requestRender?: () => void;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryAt = Infinity;
   framePrefetchCount = 0;
   hasTilesFading = false;
   hasActiveLayerClip = false;
@@ -331,6 +341,7 @@ export class CanvasRenderer implements Renderer {
     this.maxPrefetchPerFrame = this.imageLoadingConfig.maxPrefetchPerFrame;
     this.imageRequestPool = new ImageRequestPool({
       timeoutMs: this.imageLoadingConfig.timeoutMs,
+      resourceStore: this.options.imageResourceStore,
       crossOrigin: this.options.crossOrigin ? 'anonymous' : undefined,
       useFetch: !!this.options.crossOrigin,
       // Tiles are retained in hostCache; do not also retain their source images.
@@ -345,7 +356,7 @@ export class CanvasRenderer implements Renderer {
       this.canvas.style.opacity = '1';
     }
 
-    this.hostCache = options?.lruCache !== false ? new TileCanvasCache() : new Map<string, HTMLCanvasElement>();
+    this.hostCache = options?.lruCache !== false ? new TileCanvasCache(options?.maxCanvasCacheBytes) : new Map<string, HTMLCanvasElement>();
 
     // if (process.env.NODE_ENV !== 'production' && this.options.debug) {
     //   import('stats.js')
@@ -386,6 +397,11 @@ export class CanvasRenderer implements Renderer {
     const aScale = aPaint?.display.scale || 0;
     const bScale = bPaint?.display.scale || 0;
     return aScale - bScale;
+  }
+
+  setInvalidate(invalidate?: () => void) {
+    this.requestRender = invalidate;
+    if (!invalidate) this.clearRetryTimer();
   }
 
   isReady(): boolean {
@@ -498,6 +514,8 @@ export class CanvasRenderer implements Renderer {
     }
     // Some off-screen work might need done, like loading new images in.
     this.doOffscreenWork();
+    this.scheduleFallbackReveal(this.hasPendingTileWork());
+    this.scheduleRetryFrame();
     // Stats
     if (this.options.debug && this.stats) {
       this.stats.end();
@@ -507,19 +525,10 @@ export class CanvasRenderer implements Renderer {
   doOffscreenWork() {
     if (this.idle) return;
     this.frameTasks = 0;
-    // This is our worker. It is called every 1ms (roughly) and will usually be
-    // an async task that can run without blocking the frame. Because of
-    // there is a configuration for parallel task count.
-    if (this.loadingQueue.length) {
-      // First call immediately.
-      this._worker();
-      if (this.loadingQueue.length && this.tasksRunning < this.parallelTasks) {
-        // Here's our clock for scheduling tasks, every 1ms it will try to call.
-        if (!this._scheduled) {
-          this._scheduled = setInterval(this._doWork, 0);
-        }
-      }
-    }
+    // Fill available slots once. Settled tasks invalidate the next frame,
+    // where we can reprioritise the remaining tiles against the new viewport.
+    const available = Math.min(this.loadingQueue.length, this.parallelTasks - this.tasksRunning);
+    for (let i = 0; i < available; i++) this._worker();
   }
 
   _worker = () => {
@@ -547,37 +556,15 @@ export class CanvasRenderer implements Renderer {
         const generation = this.resetGeneration;
         // And kick it off. We don't care if it succeeded or not.
         // A task that needs to retry should just add a new task.
-        this.currentTask = next
-          .task()
-          .then(() => {
-            if (generation === this.resetGeneration) this.tasksRunning--;
-          })
-          .catch(() => {
-            if (generation === this.resetGeneration) this.tasksRunning--;
-          });
+        const complete = () => {
+          if (generation !== this.resetGeneration) return;
+          this.tasksRunning--;
+          this.requestRender?.();
+        };
+        this.currentTask = next.task().then(complete, complete);
       }
     }
   };
-  _scheduled: any = 0;
-  _doWork = () => {
-    // Here is the shut down, no more work to do.
-    if (this.loadingQueue.length === 0 && this.tasksRunning === 0 && this._scheduled) {
-      clearInterval(this._scheduled);
-      this._scheduled = 0;
-    }
-
-    let parallel = this.parallelTasks || 1;
-
-    if (!this.firstMeaningfulPaint && this.loadingQueue.length) {
-      parallel = this.loadingQueue.length;
-    }
-    // And here's our working being called. Since JS is blocking, this will complete
-    // before the next tick, so its possible that this could be more than 1ms.
-    for (let i = 0; i < parallel; i++) {
-      this._worker();
-    }
-  };
-
   getScale(width: number, height: number, dpi?: boolean): number {
     // It shouldn't happen, but it will. If the canvas is a different shape
     // to the viewport, then this will choose the largest scale to use.
@@ -609,6 +596,7 @@ export class CanvasRenderer implements Renderer {
       if (this.stagingCanvas.height !== this.canvas.height) this.stagingCanvas.height = this.canvas.height;
     }
     this.frameIsRendering = true;
+    this.retryAt = Infinity;
     this.frameCounter += 1;
     const hadPendingReveals = this.pendingTileReveals.size > 0;
     this.flushTileRevealBatch();
@@ -681,9 +669,7 @@ export class CanvasRenderer implements Renderer {
     }
   }
 
-  private getTileKey(paint: SingleImage | TiledImage, index: number): string {
-    return `${paint.id}::${paint.display.scale}::${index}`;
-  }
+  private readonly getTileKey = createTileKey();
 
   private nextRequestKey(tileKey: string): string {
     this.requestGeneration += 1;
@@ -1232,10 +1218,10 @@ export class CanvasRenderer implements Renderer {
 
         const isActiveLayer = this.isLayerActive(paint);
         const canvas = this.getCanvasDims();
-        const priority = distance(
-          { x: x + width / 2, y: y + height / 2 },
-          { x: canvas.width / 2, y: canvas.height / 2 }
-        );
+        let cx = x + width / 2;
+        let cy = y + height / 2;
+        if (this.compositionTransform) [cx, cy] = mapPoint(this.compositionTransform, cx, cy);
+        const priority = Math.hypot(cx - canvas.width / 2, cy - canvas.height / 2);
         const canvasToPaint = this.hostCache.get(imageBuffer.canvases[index]);
         const hasImage = !!canvasToPaint;
         // Cache entries are shared by URL. Their presence, not a stale eviction key,
@@ -1272,7 +1258,11 @@ export class CanvasRenderer implements Renderer {
 
           const warpTile = isWarpedImage(paint) ? paint.getWarpTile(index) : undefined;
           if (warpTile) {
-            this.drawWarpedTile(canvasToPaint, warpTile, x, y, width, height);
+            drawWarpedTile(this.ctx, canvasToPaint, warpTile, x, y, width, height);
+          } else if (paint instanceof SingleImage && paint.source) {
+            const source = paint.source;
+            this.ctx.imageSmoothingEnabled = needsSmoothing(source.width, source.height, width, height);
+            this.ctx.drawImage(canvasToPaint, source.x, source.y, source.width, source.height, x, y, width, height);
           } else if (paint.crop && paint.cropData) {
             if (paint.crop[index * 5]) {
               const source = [
@@ -1379,17 +1369,17 @@ export class CanvasRenderer implements Renderer {
 
         let bw = 0;
         if (typeof style.borderWidth !== 'undefined') {
-          bw = parseInt(style.borderWidth, 10) * scale;
+          bw = parseFloat(style.borderWidth) * scale;
         }
 
         let ow = 0;
         if (typeof style.outlineWidth !== 'undefined') {
-          ow = parseInt(style.outlineWidth, 10) * scale;
+          ow = parseFloat(style.outlineWidth) * scale;
         }
 
         let oo = 0;
         if (typeof style.outlineOffset !== 'undefined') {
-          oo = parseInt(style.outlineOffset, 10) * scale;
+          oo = parseFloat(style.outlineOffset) * scale;
         }
 
         if (style.borderColor) {
@@ -1474,123 +1464,6 @@ export class CanvasRenderer implements Renderer {
     }
   }
 
-  /**
-   * Draws one tile of a warped image: either a single affine draw, or a triangle mesh where each
-   * triangle is clipped and drawn with the affine transform that maps its texture triangle onto its
-   * destination triangle.
-   */
-  private drawWarpedTile(
-    source: CanvasImageSource,
-    tile: WarpMeshTile,
-    x: number,
-    y: number,
-    width: number,
-    height: number
-  ) {
-    const boundsWidth = tile.bounds.x2 - tile.bounds.x1;
-    const boundsHeight = tile.bounds.y2 - tile.bounds.y1;
-    if (!(boundsWidth > 0) || !(boundsHeight > 0) || tile.indices.length === 0) {
-      return;
-    }
-
-    const ctx = this.ctx;
-    // Map-frame units to screen pixels for this tile.
-    const kx = width / boundsWidth;
-    const ky = height / boundsHeight;
-    ctx.imageSmoothingEnabled = true;
-
-    if (tile.destinationMask) {
-      const mask = tile.destinationMask;
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(x + mask[0] * kx, y + mask[1] * ky);
-      for (let i = 2; i < mask.length; i += 2) ctx.lineTo(x + mask[i] * kx, y + mask[i + 1] * ky);
-      ctx.closePath();
-      ctx.clip('evenodd');
-    }
-
-    if (tile.affine) {
-      const [a, b, c, d, e, f] = tile.affine;
-      ctx.save();
-      ctx.transform(a * kx, b * ky, c * kx, d * ky, x + e * kx, y + f * ky);
-      this.clipWarpResourceMask(tile);
-      ctx.drawImage(source, 0, 0);
-      ctx.restore();
-      if (tile.destinationMask) ctx.restore();
-      return;
-    }
-
-    const { src, dst, indices } = tile;
-    // Grow each clip triangle slightly so neighbouring triangles overlap instead of leaving seams.
-    const grow = 0.5;
-    for (let t = 0; t < indices.length; t += 3) {
-      const i0 = indices[t] * 2;
-      const i1 = indices[t + 1] * 2;
-      const i2 = indices[t + 2] * 2;
-
-      const s0x = src[i0];
-      const s0y = src[i0 + 1];
-      const s1x = src[i1];
-      const s1y = src[i1 + 1];
-      const s2x = src[i2];
-      const s2y = src[i2 + 1];
-
-      const d0x = x + dst[i0] * kx;
-      const d0y = y + dst[i0 + 1] * ky;
-      const d1x = x + dst[i1] * kx;
-      const d1y = y + dst[i1 + 1] * ky;
-      const d2x = x + dst[i2] * kx;
-      const d2y = y + dst[i2 + 1] * ky;
-
-      const det = (s1x - s0x) * (s2y - s0y) - (s2x - s0x) * (s1y - s0y);
-      if (!det) {
-        continue;
-      }
-
-      const a = ((d1x - d0x) * (s2y - s0y) - (d2x - d0x) * (s1y - s0y)) / det;
-      const c = ((d2x - d0x) * (s1x - s0x) - (d1x - d0x) * (s2x - s0x)) / det;
-      const e = d0x - a * s0x - c * s0y;
-      const b = ((d1y - d0y) * (s2y - s0y) - (d2y - d0y) * (s1y - s0y)) / det;
-      const d = ((d2y - d0y) * (s1x - s0x) - (d1y - d0y) * (s2x - s0x)) / det;
-      const f = d0y - b * s0x - d * s0y;
-
-      const cx = (d0x + d1x + d2x) / 3;
-      const cy = (d0y + d1y + d2y) / 3;
-      const grown = (px: number, py: number): [number, number] => {
-        const dx = px - cx;
-        const dy = py - cy;
-        const length = Math.hypot(dx, dy) || 1;
-        return [px + (dx / length) * grow, py + (dy / length) * grow];
-      };
-      const g0 = grown(d0x, d0y);
-      const g1 = grown(d1x, d1y);
-      const g2 = grown(d2x, d2y);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(g0[0], g0[1]);
-      ctx.lineTo(g1[0], g1[1]);
-      ctx.lineTo(g2[0], g2[1]);
-      ctx.closePath();
-      ctx.clip();
-      ctx.transform(a, b, c, d, e, f);
-      this.clipWarpResourceMask(tile);
-      ctx.drawImage(source, 0, 0);
-      ctx.restore();
-    }
-    if (tile.destinationMask) ctx.restore();
-  }
-
-  private clipWarpResourceMask(tile: WarpMeshTile) {
-    const mask = tile.resourceMask;
-    if (!mask) return;
-    this.ctx.beginPath();
-    this.ctx.moveTo(mask[0], mask[1]);
-    for (let i = 2; i < mask.length; i += 2) this.ctx.lineTo(mask[i], mask[i + 1]);
-    this.ctx.closePath();
-    this.ctx.clip('evenodd');
-  }
-
   schedulePaintToCanvas(
     imageBuffer: ImageBuffer,
     paint: SingleImage | TiledImage,
@@ -1613,6 +1486,9 @@ export class CanvasRenderer implements Renderer {
     this.markTileRequired(tileKey, prefetch);
 
     if (tileState.nextRetryAt && tileState.nextRetryAt > now) {
+      if (!prefetch && tileState.state !== 'error') {
+        this.retryAt = Math.min(this.retryAt, tileState.nextRetryAt);
+      }
       return false;
     }
 
@@ -1688,7 +1564,7 @@ export class CanvasRenderer implements Renderer {
 
         try {
           const consumerId = `${tileKey}::${requestKey}`;
-          const acquired = this.imageRequestPool.acquire(url, consumerId);
+          const acquired = this.imageRequestPool.acquire(url, consumerId, prefetch ? 1 : 0);
           this.inFlightImageLoads.set(tileKey, {
             tileKey,
             requestKey,
@@ -1778,6 +1654,7 @@ export class CanvasRenderer implements Renderer {
                   }
                   resolve();
                 });
+                this.requestRender?.();
               }),
           });
         } catch (error) {
@@ -1847,38 +1724,49 @@ export class CanvasRenderer implements Renderer {
   }
 
   private hasViewportClip = false;
+  private compositionTransform?: Matrix;
   prepareLayer(paint: SpacialContent, points: Strand, context?: LayerContext): void {
     this.hasActiveLayerClip = false;
-    const compositeOpacity =
-      isWarpedImage(paint) && paint.compositeOpacity && paint.style.opacity > 0 && paint.style.opacity < 1;
-    const group = compositeOpacity ? paint.__parent : undefined;
+    const inheritedOpacity = context?.composition?.opacity ?? 1;
+    const opacity = (paint.style?.opacity ?? 1) * inheritedOpacity;
+    const compositeAlpha = this.ctx.globalAlpha * opacity;
+    const compositeOpacity = isWarpedImage(paint) && compositeAlpha > 0 && compositeAlpha < 1;
+    const group = compositeOpacity && paint.compositeOpacity ? paint.__parent : undefined;
     if (
       this.warpCompositePending &&
-      (group !== this.warpCompositeGroup || paint.style?.opacity !== this.warpCompositeAlpha)
+      (group !== this.warpCompositeGroup || compositeAlpha !== this.warpCompositeAlpha)
     ) {
       this.flushWarpComposite();
     }
 
-    if (paint.__owner.value) {
-      this.applyTransform(paint, points[1], points[2], points[3] - points[1], points[4] - points[2]);
-    }
-
     if (compositeOpacity) {
-      // Apply opacity once across mesh triangles and zoom levels so their overlaps do not darken the overlay.
+      // Draw all triangles and compatible zoom levels at full opacity, then apply
+      // the inherited and layer opacity once to their combined pixels.
       const canvas = this.warpCompositeCanvas || (this.warpCompositeCanvas = document.createElement('canvas'));
       if (canvas.width !== this.canvas.width) canvas.width = this.canvas.width;
       if (canvas.height !== this.canvas.height) canvas.height = this.canvas.height;
-      const context = canvas.getContext('2d');
-      if (context) {
-        context.setTransform(1, 0, 0, 1, 0, 0);
-        if (!this.warpCompositePending) context.clearRect(0, 0, canvas.width, canvas.height);
-        context.setTransform(this.ctx.getTransform());
-        context.globalAlpha = 1;
-        this.warpCompositeAlpha = paint.style!.opacity;
+      const scratch = canvas.getContext('2d');
+      if (scratch) {
+        scratch.setTransform(1, 0, 0, 1, 0, 0);
+        if (!this.warpCompositePending) scratch.clearRect(0, 0, canvas.width, canvas.height);
+        scratch.setTransform(this.ctx.getTransform());
+        scratch.globalAlpha = 1;
+        this.warpCompositeAlpha = compositeAlpha;
         this.warpCompositeGroup = group;
         this.warpCompositeContext = this.ctx;
-        this.ctx = context;
+        this.ctx = scratch;
       }
+    }
+
+    if (context?.composition) {
+      this.ctx.save();
+      applyCanvasComposition(this.ctx, this.warpCompositeContext
+        ? { ...context.composition, opacity: 1 }
+        : context.composition);
+      this.compositionTransform = context.composition.transform;
+    }
+    if (!context?.composition && paint.__owner.value) {
+      this.applyTransform(paint, points[1], points[2], points[3] - points[1], points[4] - points[2]);
     }
 
     const clip = context?.viewportClip;
@@ -1921,14 +1809,18 @@ export class CanvasRenderer implements Renderer {
       this.hasActiveLayerClip = false;
     }
     if (this.hasViewportClip) { this.ctx.restore(); this.hasViewportClip = false; }
+    if (this.lastPaintedObject) {
+      this.clearTransform();
+    }
+    if (this.compositionTransform) {
+      this.ctx.restore();
+      this.compositionTransform = undefined;
+    }
     if (this.warpCompositeContext) {
       this.ctx = this.warpCompositeContext;
       this.warpCompositeContext = undefined;
       this.warpCompositePending = true;
       if (!this.warpCompositeGroup) this.flushWarpComposite();
-    }
-    if (this.lastPaintedObject) {
-      this.clearTransform();
     }
   }
 
@@ -1936,7 +1828,7 @@ export class CanvasRenderer implements Renderer {
     if (!this.warpCompositePending) return;
     this.ctx.save();
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.globalAlpha *= this.warpCompositeAlpha;
+    this.ctx.globalAlpha = this.warpCompositeAlpha;
     this.ctx.drawImage(this.warpCompositeCanvas!, 0, 0);
     this.ctx.restore();
     this.warpCompositePending = false;
@@ -2041,12 +1933,29 @@ export class CanvasRenderer implements Renderer {
     return true;
   }
 
-  pendingUpdate(): boolean {
-    if (this.idle) return false;
-    this.imagesPending =
-      this.loadingQueue.length + this.tasksRunning + this.inFlightImageLoads.size + this.pendingTileReveals.size;
-    const pendingTileWork = this.hasPendingTileWork();
+  private clearRetryTimer() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
 
+  private scheduleRetryFrame() {
+    this.clearRetryTimer();
+    if (!this.requestRender || !Number.isFinite(this.retryAt)) return;
+    this.retryTimer = setTimeout(() => this.requestRender?.(), Math.max(0, this.retryAt - performance.now()));
+  }
+
+  needsFrame(): boolean {
+    return !this.idle && (
+      this.drawCalls.length > 0 ||
+      (this.loadingQueue.length > 0 && this.tasksRunning < this.parallelTasks) ||
+      this.pendingTileReveals.size > 0 ||
+      this.pendingDrawCall ||
+      this.hasTilesFading ||
+      !!this.options.debug
+    );
+  }
+
+  private scheduleFallbackReveal(pendingTileWork: boolean) {
     if (
       pendingTileWork &&
       !this.firstMeaningfulPaint &&
@@ -2061,9 +1970,17 @@ export class CanvasRenderer implements Renderer {
         this.canvas.style.opacity = '1';
         this.firstMeaningfulPaint = true;
         this.fallbackRevealTimeout = null;
+        this.requestRender?.();
       }, MAX_WAIT_FOR_MEANINGFUL_PAINT_MS);
     }
+  }
 
+  pendingUpdate(): boolean {
+    if (this.idle) return false;
+    this.imagesPending =
+      this.loadingQueue.length + this.tasksRunning + this.inFlightImageLoads.size + this.pendingTileReveals.size;
+    const pendingTileWork = this.hasPendingTileWork();
+    this.scheduleFallbackReveal(pendingTileWork);
     if (!pendingTileWork && this.revealCompleteScene()) return true;
 
     // The previous frame copied the tiles into the cache. A repaint is still
@@ -2138,17 +2055,15 @@ export class CanvasRenderer implements Renderer {
     if (this.idle === idle) return;
     this.idle = idle;
     if (idle) {
+      this.clearRetryTimer();
       this.requiredTileKeys.clear();
       this.requiredPrefetchTileKeys.clear();
       this.pruneStaleTileWork();
-      if (this._scheduled) {
-        clearInterval(this._scheduled);
-        this._scheduled = 0;
-      }
     }
   }
 
   reset() {
+    this.clearRetryTimer();
     this.warpCompositePending = false;
     this.warpCompositeGroup = undefined;
     if (this.warpCompositeCanvas) {
@@ -2164,10 +2079,6 @@ export class CanvasRenderer implements Renderer {
     this.resetGeneration += 1;
     this.loadingQueue = [];
     this.drawCalls = [];
-    if (this._scheduled) {
-      clearInterval(this._scheduled);
-      this._scheduled = 0;
-    }
     for (const tileKey of [...this.inFlightImageLoads.keys()]) {
       this.releaseInFlightTileLoad(tileKey, { silent: true });
     }

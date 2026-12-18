@@ -285,3 +285,81 @@ test('removing optional tile props restores their defaults', () => {
   expect(image.subdomains).toEqual([]);
   expect(image.getImageUrl(0)).not.toContain('@2x');
 });
+
+const GLOBAL = { west: -180, south: -85.05112878, east: 180, north: 85.05112878 };
+
+function oneTileWindows(windowMargin: number) {
+  return new MapTilePyramid({
+    id: 'one-tile-window',
+    bounds: GLOBAL,
+    worldWidth: 256,
+    worldHeight: 256,
+    maxZoom: 2,
+    maxTilesPerLayer: 1,
+    maxTilesPerWindow: 1,
+    windowMargin,
+  });
+}
+
+test('tries the visible tile even when none of the margin attempts fit', () => {
+  const pyramid = oneTileWindows(1000);
+  frame(pyramid, { x: 64.01, y: 64.01, width: 63.98, height: 63.98 }, 16);
+  const deepest = pyramid.allImages.find((image) => (image as MapTiledImage).zoom === 2) as MapTiledImage;
+  expect(deepest.tileCoordinates).toEqual([{ x: 1, y: 1, z: 2 }]);
+});
+
+test('a viewport smaller than a world unit can render deep zoom windows', () => {
+  const pyramid = oneTileWindows(0);
+  frame(pyramid, { x: 70, y: 70, width: 0.75, height: 0.5 }, 1000);
+  expect(pyramid.zoomLevels).toEqual([0, 1, 2]);
+});
+
+test('panning inside the same tiles retains windows and their renderer resources', () => {
+  const pyramid = oneTileWindows(0);
+  frame(pyramid, { x: 70, y: 70, width: 15, height: 15 }, 16);
+  const images = [...pyramid.allImages];
+  const dispose = vi.fn();
+  const deepest = images.find((image) => (image as MapTiledImage).zoom === 2) as MapTiledImage;
+  deepest.__host = { canvas: { dispose } };
+
+  frame(pyramid, { x: 80, y: 75, width: 15, height: 15 }, 16);
+  expect(pyramid.allImages).toEqual(images);
+  expect(dispose).not.toHaveBeenCalled();
+  frame(pyramid, { x: 140, y: 75, width: 15, height: 15 }, 16);
+  expect(pyramid.allImages).not.toContain(deepest);
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+test('changing window settings preserves the loaded whole-map levels', () => {
+  const pyramid = oneTileWindows(0);
+  const viewport = { x: 1, y: 65, width: 124, height: 55 };
+  const overview = pyramid.allImages[0];
+  const builds = pyramid.buildCount;
+  frame(pyramid, viewport, 16);
+  expect(pyramid.zoomLevels).toEqual([0, 1]);
+
+  pyramid.applyProps({ maxTilesPerWindow: 2 });
+  frame(pyramid, viewport, 16);
+  expect(pyramid.zoomLevels).toEqual([0, 1, 2]);
+
+  pyramid.applyProps({ maxTilesPerWindow: 1 });
+  frame(pyramid, viewport, 16);
+  expect(pyramid.zoomLevels).toEqual([0, 1]);
+
+  pyramid.applyProps({ viewportWindows: false });
+  expect(pyramid.zoomLevels).toEqual([0]);
+  expect(pyramid.allImages[0]).toBe(overview);
+  expect(pyramid.buildCount).toBe(builds);
+});
+
+test('removing an explicit tile provider restores the default source', () => {
+  const pyramid = new MapTilePyramid({
+    id: 'provider',
+    bounds: NYC,
+    ...WORLD,
+    maxZoom: 0,
+    tileSource: () => '/custom',
+  });
+  pyramid.applyProps({ tileSource: undefined });
+  expect((pyramid.allImages[0] as MapTiledImage).getImageUrl(0)).toMatch(/^https:\/\/tile.openstreetmap.org\//);
+});

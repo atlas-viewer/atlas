@@ -11,14 +11,14 @@ jobs:
 
     name: Node ${{ matrix.node }} build
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Setup node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
 
-      - uses: pnpm/action-setup@v2
+      - uses: pnpm/action-setup@v4
         name: Install pnpm
         with:
           version: 11
@@ -29,7 +29,7 @@ jobs:
         run: |
           echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         name: Setup pnpm cache
         with:
           path: ${{ env.STORE_PATH }}
@@ -39,5 +39,13 @@ jobs:
 
       - run: pnpm i --frozen-lockfile
       - run: pnpm run build
-      - run: pnpm run test
+      - run: pnpm run typecheck
+      - run: pnpm run check:standalone
+      - run: pnpm run check:react
+      - run: pnpm run check:examples
+      - run: pnpm run check:packed
+      - run: pnpm run lint
+      - run: pnpm run benchmark:bundle
+      - run: pnpm run test:run
+      - run: pnpm run build-vite
       - run: pnpm dlx pkg-pr-new publish

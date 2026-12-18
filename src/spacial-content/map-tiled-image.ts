@@ -155,8 +155,6 @@ export function createFiniteTileGrid(config: {
   region?: MapBounds;
   tileSize?: number;
 }): MapTileGrid {
-  validateMapBounds(config.bounds);
-
   const zoom = Math.max(0, Math.floor(config.zoom));
   const projection = createMapProjection({
     bounds: config.bounds,
@@ -176,36 +174,45 @@ export function createFiniteTileGrid(config: {
     );
   }
 
-  const points: number[] = [];
-  const pixelPoints: number[] = [];
+  // Keep one hidden tile for empty grids so downstream strand maths stays valid.
+  const points = dna(Math.max(1, coverage.count) * 5);
+  const pixelPoints = dna(points.length);
   const tileSize = config.tileSize || 256;
-  const tiles: MapTileCoordinate[] = [];
+  const tiles = new Array<MapTileCoordinate>(coverage.count);
 
-  const hasTiles = coverage.count > 0;
-  for (let tileY = coverage.minTileY; hasTiles && tileY <= coverage.maxTileY; tileY++) {
-    for (let tileX = coverage.minTileX; tileX <= coverage.maxTileX; tileX++) {
-      const tileWestLng = tileXToLng(tileX, zoom);
-      const tileEastLng = tileXToLng(tileX + 1, zoom);
-      const tileNorthLat = tileYToLat(tileY, zoom);
-      const tileSouthLat = tileYToLat(tileY + 1, zoom);
+  if (coverage.count) {
+    // Project each distinct grid edge once. Adjacent tiles share the same edge coordinates.
+    const xEdges = new Float64Array(coverage.columns + 1);
+    const yEdges = new Float64Array(coverage.rows + 1);
+    for (let column = 0; column <= coverage.columns; column++) {
+      xEdges[column] = projection.lngLatToWorld(tileXToLng(coverage.minTileX + column, zoom), config.bounds.north).x;
+    }
+    for (let row = 0; row <= coverage.rows; row++) {
+      yEdges[row] = projection.lngLatToWorld(config.bounds.west, tileYToLat(coverage.minTileY + row, zoom)).y;
+    }
 
-      const northWest = projection.lngLatToWorld(tileWestLng, tileNorthLat);
-      const southEast = projection.lngLatToWorld(tileEastLng, tileSouthLat);
-
-      points.push(1, northWest.x, northWest.y, southEast.x, southEast.y);
-      // Whole pixels: these size the renderers' tile canvases, and a fractional size (from
-      // dividing world units back down) would truncate and leave a gap row/column.
-      const px = (tileX - coverage.minTileX) * tileSize;
-      const py = (tileY - coverage.minTileY) * tileSize;
-      pixelPoints.push(1, px, py, px + tileSize, py + tileSize);
-      tiles.push({ x: tileX, y: tileY, z: zoom });
+    for (let row = 0; row < coverage.rows; row++) {
+      for (let column = 0; column < coverage.columns; column++) {
+        const index = row * coverage.columns + column;
+        const offset = index * 5;
+        points[offset] = 1;
+        points[offset + 1] = xEdges[column];
+        points[offset + 2] = yEdges[row];
+        points[offset + 3] = xEdges[column + 1];
+        points[offset + 4] = yEdges[row + 1];
+        pixelPoints[offset] = 1;
+        pixelPoints[offset + 1] = column * tileSize;
+        pixelPoints[offset + 2] = row * tileSize;
+        pixelPoints[offset + 3] = (column + 1) * tileSize;
+        pixelPoints[offset + 4] = (row + 1) * tileSize;
+        tiles[index] = { x: coverage.minTileX + column, y: coverage.minTileY + row, z: zoom };
+      }
     }
   }
 
   return {
-    // An empty grid keeps one hidden (flag = 0) tile so downstream strand maths stays valid.
-    points: dna(points.length ? points : [0, 0, 0, 0, 0]),
-    pixelPoints: dna(pixelPoints.length ? pixelPoints : [0, 0, 0, 0, 0]),
+    points,
+    pixelPoints,
     tiles,
     columns: coverage.columns,
     rows: coverage.rows,

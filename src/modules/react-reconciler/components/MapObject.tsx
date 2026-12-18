@@ -1,5 +1,10 @@
 /* @refresh skip */
-import React, { useEffect, useMemo, useRef } from 'react';
+import { createMapCamera, type MapCamera } from '../../maps/map-camera';
+import { createCamera } from '../../../viewport-camera';
+import { bounds as rectBounds, corners, inverse, mapPoint, identity } from '../../../core/container-geometry';
+import { worldMatrix } from '../../../core/scene-bounds';
+import { useRuntime } from '../hooks/use-runtime';
+import React, { useImperativeHandle, useEffect, useMemo, useRef } from 'react';
 import type { supportedEventAttributes } from '../../../events';
 import { createFittedMapProjection, validateMapBounds } from '../../maps/projection';
 import type { MapBounds } from '../../maps/types';
@@ -9,6 +14,7 @@ type MapObjectEvents = Partial<Record<(typeof supportedEventAttributes)[number],
 
 export type MapObjectProps = {
   id?: string;
+  cameraRef?: React.Ref<MapCamera>;
   bounds: MapBounds;
   x?: number;
   y?: number;
@@ -29,6 +35,7 @@ import type { WorldObject } from '../../../world-objects/world-object';
 
 export const MapObject: React.FC<MapObjectProps> = ({
   bounds: boundsProp,
+  cameraRef,
   width,
   height,
   preserveAspectRatio = true,
@@ -63,11 +70,34 @@ export const MapObject: React.FC<MapObjectProps> = ({
     }
   }, [error, onError]);
 
+  const runtime = useRuntime();
+  const camera = useMemo(() => {
+    if (!runtime || !fitted) return;
+    const projection = fitted.projection;
+    // Read the committed placement, including ancestor transforms, when the camera is used.
+    const matrix = () => (object.current ? worldMatrix(object.current) : identity);
+    return createMapCamera(createCamera(runtime), {
+      ...projection,
+      lngLatToWorld(lng, lat) {
+        const local = projection.lngLatToWorld(lng, lat);
+        const [x, y] = mapPoint(matrix(), local.x, local.y);
+        return { x, y };
+      },
+      worldToLngLat(x, y) {
+        return projection.worldToLngLat(...mapPoint(inverse(matrix()), x, y));
+      },
+      lngLatBoundsToWorldRect(input) {
+        return rectBounds(corners(projection.lngLatBoundsToWorldRect(input), matrix()));
+      },
+    });
+  }, [runtime, fitted, worldObjectProps.x, worldObjectProps.y, worldObjectProps.scale, worldObjectProps.rotation]);
+  useImperativeHandle(camera ? cameraRef : undefined, () => camera!, [camera]);
   const contextValue = useMemo(
     () =>
       fitted
         ? {
             bounds,
+            camera,
             width,
             height,
             scale: worldObjectProps.scale,
@@ -76,7 +106,7 @@ export const MapObject: React.FC<MapObjectProps> = ({
             projection: fitted.projection,
           }
         : null,
-    [bounds, fitted, height, width, worldObjectProps.scale]
+    [bounds, fitted, height, width, worldObjectProps.scale, camera]
   );
 
   if (!contextValue) {

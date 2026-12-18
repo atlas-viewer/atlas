@@ -1,4 +1,6 @@
 import { MapTilePyramid } from '../../spacial-content/map-tile-pyramid';
+import { WarpedImage } from '../../spacial-content/warped-image';
+import { createImageRegistration } from '../../modules/maps/warped/transformer';
 import { WarpedMapResource } from '../../spacial-content/warped-map-layer';
 import { mercatorXToLongitude, mercatorYToLatitude } from '../../modules/maps/projection';
 import { World } from '../../world';
@@ -7,6 +9,7 @@ import { WorldObject } from '../../world-objects/world-object';
 
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CanvasRenderer } from '../../modules/canvas-renderer/canvas-renderer';
+import { Runtime } from '../../renderer/runtime';
 import { resolveImageLoadingConfig } from '../../modules/shared/image-loading-config';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
@@ -45,6 +48,7 @@ function createMockContext() {
     save: vi.fn(),
     restore: vi.fn(),
     setTransform: vi.fn(),
+    transform: vi.fn(),
     translate: vi.fn(),
     rotate: vi.fn(),
     drawImage: vi.fn(),
@@ -118,6 +122,111 @@ function setCompositeState(
 }
 
 describe('Canvas image loading behavior', () => {
+  test('fills only available slots and sleeps while waiting for the network', async () => {
+    const { renderer } = createRenderer();
+    const interval = vi.spyOn(globalThis, 'setInterval');
+    const pending = deferred<void>();
+    const task = vi.fn(() => pending.promise);
+    renderer.parallelTasks = 2;
+    for (let i = 0; i < 3; i++) renderer.loadingQueue.push({ task } as any);
+    renderer.doOffscreenWork();
+    renderer.doOffscreenWork();
+    expect(task).toHaveBeenCalledTimes(2);
+    expect(interval).not.toHaveBeenCalled();
+    pending.resolve();
+    await renderer.currentTask;
+    renderer.doOffscreenWork();
+    expect(task).toHaveBeenCalledTimes(3);
+    await renderer.currentTask;
+    expect(renderer.tasksRunning).toBe(0);
+    interval.mockRestore();
+  });
+
+  test('refitting a visible warp keeps its in-flight download and uses projected tile priority', async () => {
+    const { renderer } = createRenderer({ readiness: 'immediate' });
+    const world = new World(256, 256);
+    const fit = (size: number) => createImageRegistration([
+      { source: [0, 0], target: [0, 0] },
+      { source: [100, 0], target: [size, 0] },
+      { source: [0, 100], target: [0, size] },
+    ]);
+    const image = new WarpedImage({
+      ...fit(100), imageWidth: 100, imageHeight: 100,
+      tiles: [{ x1: 0, y1: 0, x2: 100, y2: 100, url: '/refit.jpg' }],
+    });
+    const request = deferred<HTMLImageElement>();
+    const release = vi.fn();
+    const acquire = vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
+      requestKey: 'refit', release, promise: request.promise,
+    });
+    const paint = (size: number) => {
+      renderer.beforeFrame(world, 16, image.points, defaultHookOptions);
+      renderer.prepareLayer(image, image.points, {
+        composition: { transform: [1, 0, 0, 1, 78, 78], clips: [], opacity: 1 },
+      });
+      renderer.paint(image, 0, 0, 0, size, size);
+      renderer.finishLayer();
+    };
+    paint(100);
+    expect(renderer.loadingQueue[0].distance).toBe(0);
+    renderer.afterFrame(world);
+    expect(acquire).toHaveBeenCalledOnce();
+    image.setTransform(fit(150));
+    paint(150);
+    renderer.afterFrame(world);
+    expect(release).not.toHaveBeenCalled();
+    expect(acquire).toHaveBeenCalledOnce();
+    request.resolve({ naturalWidth: 100, naturalHeight: 100 } as HTMLImageElement);
+    await renderer.currentTask;
+    expect(release).toHaveBeenCalledOnce();
+    renderer.reset();
+  });
+
+  test('wakes a demand runtime when an in-flight tile can be decoded and presented', async () => {
+    const { renderer, context } = createRenderer({ readiness: 'immediate' });
+    const decodedContext = createMockContext();
+    vi.spyOn(document, 'createElement').mockReturnValue({ getContext: () => decodedContext } as any);
+    const image = createImage('demand');
+    const world = new World(100, 100);
+    const object = new WorldObject();
+    object.applyProps({ id: 'image-object', width: 100, height: 100 });
+    object.appendChild(image);
+    world.appendChild(object);
+
+    const request = deferred<HTMLImageElement>();
+    vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
+      requestKey: 'demand',
+      release: vi.fn(),
+      promise: request.promise,
+    });
+    const callbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => callbacks.push(callback));
+
+    const runtime = new Runtime(renderer, world, { x: 0, y: 0, width: 100, height: 100, scale: 1 }, [],
+      { frameMode: 'demand' });
+    try {
+      expect(renderer.pendingUpdate()).toBe(true);
+      expect(callbacks).toHaveLength(0);
+
+      request.resolve({ naturalWidth: 100, naturalHeight: 100 } as HTMLImageElement);
+      await renderer.currentTask;
+      expect(callbacks).toHaveLength(1);
+
+      callbacks.shift()!(performance.now());
+      expect(callbacks).toHaveLength(1);
+      callbacks.shift()!(performance.now());
+      await renderer.currentTask;
+      expect(callbacks).toHaveLength(1);
+      callbacks.shift()!(performance.now());
+
+      expect(decodedContext.drawImage).toHaveBeenCalledOnce();
+      expect(context.drawImage).toHaveBeenCalledOnce();
+      expect(callbacks).toHaveLength(0);
+      expect(renderer.pendingUpdate()).toBe(false);
+    } finally {
+      runtime.dispose();
+    }
+  });
   test.each([false, true])('disposing one image preserves a shared bitmap (lruCache: %s)', (lruCache) => {
     const { renderer, context } = createRenderer({ readiness: 'immediate', lruCache });
     const first = createImage('shared-first');
@@ -205,7 +314,7 @@ describe('Canvas image loading behavior', () => {
       renderer.paint(image, 0, 0, 0, 100, 100);
       renderer.loadingQueue.length = 0;
       const buffer = image.__host.canvas;
-      const tileKey = `${image.id}::${image.display.scale}::0`;
+      const tileKey = (renderer as any).getTileKey(image, 0);
       renderer.drawCalls.push(() => {
         buffer.tiles[0] = { state: 'decoded' };
         renderer.hostCache.set(buffer.canvases[0], { width: 100, height: 100 } as HTMLCanvasElement);
@@ -437,7 +546,7 @@ describe('Canvas image loading behavior', () => {
 
   test('loads lower-quality composite layer first even when tile priority differs', () => {
     const { renderer } = createRenderer({ readiness: 'immediate', imageLoading: { maxConcurrentRequests: 1 } });
-    const acquire = vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockImplementation((url: string) => ({
+    const acquire = vi.spyOn(renderer.imageRequestPool, 'acquire').mockImplementation((url: string) => ({
       requestKey: url,
       release: vi.fn(),
       promise: new Promise(() => {}),
@@ -640,7 +749,7 @@ describe('Canvas image loading behavior', () => {
     const buffer = image.__host.canvas;
     (renderer as any).visible = [image];
 
-    vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockReturnValue({
+    vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
       requestKey: 'retry',
       release: vi.fn(),
       promise: Promise.reject(new Error('network')),
@@ -678,7 +787,7 @@ describe('Canvas image loading behavior', () => {
 
     const d = deferred<HTMLImageElement>();
     const release = vi.fn();
-    vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockReturnValue({
+    vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
       requestKey: 'cancel',
       release,
       promise: d.promise,
@@ -688,7 +797,7 @@ describe('Canvas image loading behavior', () => {
     const task = (renderer as any).loadingQueue.pop();
     const running = task.task();
 
-    const tileKey = `${image.id}::${image.display.scale}::0`;
+    const tileKey = (renderer as any).getTileKey(image, 0);
     expect((renderer as any).inFlightImageLoads.has(tileKey)).toBe(true);
 
     (renderer as any).requiredTileKeys.clear();
@@ -711,7 +820,7 @@ describe('Canvas image loading behavior', () => {
     const image = createImage('batched');
     renderer.prepareLayer(image, image.points);
     const buffer = image.__host.canvas;
-    const tileKey = `${image.id}::${image.display.scale}::0`;
+    const tileKey = (renderer as any).getTileKey(image, 0);
 
     buffer.tiles[0] = { state: 'decoded', loadedAt: undefined };
     (renderer as any).pendingTileReveals.set(tileKey, {
@@ -732,7 +841,7 @@ describe('Canvas image loading behavior', () => {
     const image = createImage('pending-probe');
     renderer.prepareLayer(image, image.points);
     const buffer = image.__host.canvas;
-    const tileKey = `${image.id}::${image.display.scale}::0`;
+    const tileKey = (renderer as any).getTileKey(image, 0);
     buffer.tiles[0] = { state: 'decoded', loadedAt: undefined };
     renderer.pendingTileReveals.set(tileKey, { imageBuffer: buffer, index: 0, queuedFrame: 0 });
 
@@ -767,7 +876,7 @@ describe('Canvas image loading behavior', () => {
     const image = createImage('pending-reveal');
     renderer.prepareLayer(image, image.points);
     const buffer = image.__host.canvas;
-    const tileKey = `${image.id}::${image.display.scale}::0`;
+    const tileKey = (renderer as any).getTileKey(image, 0);
     buffer.tiles[0] = { state: 'decoded', loadedAt: undefined };
     (renderer as any).pendingTileReveals.set(tileKey, {
       imageBuffer: buffer,

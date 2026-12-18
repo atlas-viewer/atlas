@@ -201,7 +201,7 @@ test('rotates the scene, queries tiles that rotate into view, and keeps the view
   renderer.setRegion({ x: 0, y: 0, width: 200, height: 100 });
   const target = DnaFactory.singleBox(40, 20, 80, 65);
 
-  renderer.beforeFrame(world, 0, target, { viewRotation: 90 });
+  renderer.beforeFrame(world, 0, target, { viewRotation: 90, filters: {} as any });
   renderer.afterFrame(world, 0, target);
 
   expect(context.rotate).toHaveBeenCalledWith(Math.PI / 2);
@@ -212,4 +212,21 @@ test('rotates the scene, queries tiles that rotate into view, and keeps the view
 
   const transform = getNavigatorWorldTransform(200, 100, 200, 100);
   expect(rotatedNavigatorToWorldPoint(transform, 75, 50, 90)).toEqual({ x: 100, y: 75 });
+});
+
+test('borrows tile requests and ignores completions after the navigator resets', async () => {
+  const ctx = { globalAlpha: 1, beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), clearRect: vi.fn(), drawImage: vi.fn(), strokeRect: vi.fn(), save: vi.fn(), restore: vi.fn() };
+  const canvas = { width: 100, height: 50, getContext: () => ctx } as unknown as HTMLCanvasElement;
+  const tiled = TiledImage.fromTile('https://example.org/iiif', { width: 100, height: 50 }, { width: 50 }, 1);
+  const world = { width: 100, height: 50, getPointsAt: () => [[tiled, tiled.points]] } as any;
+  const release = vi.fn();
+  const acquire = vi.fn(() => ({ requestKey: 'preview', promise: Promise.resolve(new Image()), release }));
+  const onRequestRender = vi.fn();
+  const renderer = new HomeNavigatorRenderer(canvas, { imageRequestPool: { acquire }, onRequestRender });
+  renderer.afterFrame(world, 0, DnaFactory.singleBox(40, 20, 20, 10));
+  expect(acquire).toHaveBeenCalledTimes(2);
+  renderer.reset();
+  await Promise.resolve();
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(onRequestRender).not.toHaveBeenCalled();
 });

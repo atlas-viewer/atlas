@@ -1,4 +1,5 @@
-import { createImageServiceRequest, imageServiceRequestToString, isImageService } from '@atlas-viewer/iiif-image-api';
+import { planImageLevels } from './image-levels';
+import { isImageService } from '@atlas-viewer/iiif-image-api';
 import type { ImageService } from '@iiif/presentation-3';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
@@ -7,8 +8,15 @@ import type { SpacialContent } from '../../spacial-content/spacial-content';
 
 /** Resource loading is independent of a viewer, camera, and scene placement. */
 export type ImageResourceOptions = { signal?: AbortSignal; crossOrigin?: boolean; baseUrl?: string };
-export type IIIFResourceOptions = ImageResourceOptions & { format?: string; renderOptions?: CompositeResourceProps };
-export type LoadedImageResource = { content: SpacialContent; width: number; height: number };
+export type IIIFResourceOptions = ImageResourceOptions & {
+  format?: string;
+  renderOptions?: CompositeResourceProps;
+  /** Milliseconds allowed for the initial IIIF load. */
+  timeout?: number;
+  /** Plain image URL to load if the service fails or times out. */
+  fallback?: string;
+};
+export type LoadedImageResource = { content: SpacialContent; width: number; height: number; service?: ImageService };
 
 export async function loadImageResource(url: string, options: ImageResourceOptions = {}): Promise<LoadedImageResource> {
   const image = await loadImage(url, options);
@@ -22,6 +30,33 @@ export async function loadIIIFImageResource(
   options: IIIFResourceOptions = {}
 ): Promise<LoadedImageResource> {
   options.signal?.throwIfAborted();
+  const { signal, timeout, fallback } = options;
+  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) {
+    throw new RangeError('timeout must be a non-negative finite number');
+  }
+  const controller = timeout === undefined ? undefined : new AbortController();
+  const abort = () => controller?.abort(signal?.reason);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (controller) {
+    signal?.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => controller.abort(new DOMException('IIIF load timed out', 'TimeoutError')), timeout);
+  }
+  try {
+    const resource = await loadService(input, { ...options, signal: controller?.signal ?? signal });
+    controller?.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    return resource;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!fallback) throw controller?.signal.reason ?? error;
+    return loadImageResource(fallback, options);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function loadService(input: string | ImageService, options: IIIFResourceOptions): Promise<LoadedImageResource> {
   let service: ImageService;
   if (typeof input === 'string') {
     const infoUrl = new URL(input, options.baseUrl ?? globalThis.document?.baseURI);
@@ -47,50 +82,19 @@ export async function loadIIIFImageResource(
   ) {
     throw new Error('IIIF image service must have an id and positive width and height');
   }
-  const base = id.replace(/\/(?:info\.json)?$/, '');
-  const contexts = Array.isArray(service['@context']) ? service['@context'] : [service['@context']];
-  const version3 = service.type === 'ImageService3' || contexts.includes('http://iiif.io/api/image/3/context.json');
   const format = options.format ?? 'jpg';
+  const { base, version3, tiles, sizes, fallback } = planImageLevels(service, { format });
   const size = { width, height };
   const images: SpacialContent[] = [];
-  for (const tile of service.tiles ?? []) {
-    if (
-      !Number.isFinite(tile.width) ||
-      tile.width <= 0 ||
-      (tile.height !== undefined && (!Number.isFinite(tile.height) || tile.height <= 0)) ||
-      !Array.isArray(tile.scaleFactors)
-    ) {
-      throw new Error('Invalid IIIF tile dimensions or scale factors');
-    }
-    for (const factor of tile.scaleFactors) {
-      if (!Number.isFinite(factor) || factor <= 0) throw new Error('Invalid IIIF tile scale factor');
-      images.push(TiledImage.fromTile(base, size, tile, factor, service, format, false, version3));
-    }
-  }
-  // Fixed-size services can still be viewed, with detail limited to the advertised sizes.
-  if (!images.length) {
-    for (const display of service.sizes ?? []) {
-      if (
-        !Number.isFinite(display.width) ||
-        !Number.isFinite(display.height) ||
-        display.width <= 0 ||
-        display.height <= 0
-      ) {
-        throw new Error('Invalid IIIF image size');
-      }
-      const parameter = version3 ? `${display.width},${display.height}` : `${display.width},`;
-      images.push(SingleImage.fromImage(`${base}/full/${parameter}/0/default.${format}`, size, display));
-    }
-    if (!images.length) {
-      const request = createImageServiceRequest({ ...service, id: base });
-      if (request.type !== 'image') throw new Error('Could not construct an IIIF image request');
-      request.format = format;
-      const imageUrl = imageServiceRequestToString(request, service);
-      const image = await loadImage(imageUrl, options);
-      images.push(SingleImage.fromImage(imageUrl, size, { width: image.naturalWidth, height: image.naturalHeight }));
-    }
+  for (const { tile, factor } of tiles)
+    images.push(TiledImage.fromTile(base, size, tile, factor, service, format, false, version3));
+  for (const { display, uri } of sizes) images.push(SingleImage.fromImage(uri, size, display));
+  if (fallback) {
+    const image = await loadImage(fallback, options);
+    images.push(SingleImage.fromImage(fallback, size, { width: image.naturalWidth, height: image.naturalHeight }));
   }
   return {
+    service,
     content: new CompositeResource({ id: base, ...size, images, renderOptions: options.renderOptions }),
     ...size,
   };

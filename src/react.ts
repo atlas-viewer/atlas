@@ -1,8 +1,18 @@
-import './modules/react-reconciler/register-extended';
+import { registerExtendedAtlasElements } from './modules/react-reconciler/register-extended';
+import { registerDefaultPresets } from './modules/react-reconciler/presets';
+
+// Keep these calls in the package entry. Bundlers can prune side-effect-only imports of shared chunks.
+registerExtendedAtlasElements();
+registerDefaultPresets();
 export * from './modules/react-reconciler/components/Comparison';
 export * from './modules/react-reconciler/components/ComparisonDivider';
 export * from './modules/react-reconciler/hooks/use-comparison';
-export type { ComparisonController, ComparisonOptions, ComparisonState, ComparisonTarget } from './modules/comparison/comparison';
+export type {
+  ComparisonController,
+  ComparisonOptions,
+  ComparisonState,
+  ComparisonTarget,
+} from './modules/comparison/comparison';
 export type { ComparisonSplit } from './modules/comparison/geometry';
 // Scene rendering with React, without React DOM. The host owns the DOM shell.
 export * from './standalone';
@@ -16,6 +26,13 @@ export * from './objects/text-label';
 export * from './utility/easing-functions';
 export * from './utility/merge-styles';
 export * from './modules/react-reconciler/components/AtlasContext';
+export {
+  AnnotationPopup,
+  type AnnotationPopupProps,
+  HtmlAnchor,
+  type HtmlAnchorProps,
+} from './modules/react-reconciler/components/AnnotationPopup';
+export * from './modules/react-reconciler/components/AtlasImage';
 export * from './modules/react-reconciler/components/ImageService';
 export * from './modules/react-reconciler/components/MapAttribution';
 export * from './modules/react-reconciler/components/MapGeoJSON';
@@ -48,3 +65,16 @@ export * from './modules/react-reconciler/presets/static-preset';
 export * from './modules/react-reconciler/reconciler';
 export * from './modules/react-reconciler/types';
 export * from './modules/react-reconciler/utility/can-drag';
+
+export { useCamera, useCameraState, useCameraTour, useTourState, type CameraHandle } from './modules/react-reconciler/hooks/use-camera';
+export { HomeInset, type HomeInsetProps } from './modules/react-reconciler/components/HomeInset';
+export { ImageLayout, type ImageLayoutProps } from './modules/react-reconciler/components/ImageLayout';
+export * from './modules/react-reconciler/components/AnnotationEditor';
+export * from './modules/react-reconciler/components/MapScaleBar';
+export * from './modules/react-reconciler/components/AllmapsLayer';
+export * from './modules/react-reconciler/hooks/use-allmaps';
+export type { RendererChoice, RendererStatus } from './diagnostics';
+
+export * from './modules/react-reconciler/components/Marker';
+export * from './modules/react-reconciler/components/Path';
+export type { CameraTour, CameraStop, TourChapter, TourOptions, TourPlayback, TourState } from './camera-tour';

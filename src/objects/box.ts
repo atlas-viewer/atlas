@@ -4,7 +4,7 @@ import { SpacialContent } from '../spacial-content/spacial-content';
 import { Paint } from '../world-objects/paint';
 import { nanoid } from 'nanoid';
 
-const borderRegex = /([0-9]+(px|em)\s+)+(solid)\s+(.*)/g;
+const borderRegex = /((?:\d*\.)?\d+(px|em)\s+)(solid)\s+(.*)/;
 const borderRegexCache: any = {};
 
 export type BoxProps = {
@@ -136,10 +136,11 @@ export class Box extends BaseObject<BoxProps> implements SpacialContent {
     pressStyles?: BoxStyle;
   } = {};
 
-  constructor() {
+  constructor(props?:Partial<BoxProps>) {
     super();
-    this.id = nanoid(12);
+    this.id = props?.id ?? nanoid(12);
     this.points = dna(5);
+    if(props)this.applyProps(props);
   }
 
   getAllPointsAt(target: Strand, aggregate: Strand): Paint[] {
@@ -186,7 +187,7 @@ export class Box extends BaseObject<BoxProps> implements SpacialContent {
           this._parsed.border.id = null;
           this._parsed.border.match = [];
         } else {
-          const match = borderRegexCache[borderStyle] || borderRegex.exec(borderStyle) || borderRegex.exec(borderStyle);
+          const match = borderRegexCache[borderStyle] || borderRegex.exec(borderStyle);
           if (match) {
             this._parsed.border.id = borderStyle;
             this._parsed.border.match = borderRegexCache[borderStyle] = match;
@@ -206,7 +207,6 @@ export class Box extends BaseObject<BoxProps> implements SpacialContent {
         } else {
           const match =
             borderRegexCache[props.style.outline] ||
-            borderRegex.exec(props.style.outline) ||
             borderRegex.exec(props.style.outline);
 
           if (match) {
@@ -324,6 +324,7 @@ export class Box extends BaseObject<BoxProps> implements SpacialContent {
     }
 
     if (didUpdate) {
+      this.__owner.value?.invalidatePaint();
       // Bump revision.
       this.__revision++;
     }

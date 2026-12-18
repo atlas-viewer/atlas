@@ -1,3 +1,4 @@
+import { createComparisonDivider } from './divider';
 import type { Runtime } from '../../renderer/runtime';
 import type { WorldObject } from '../../world-objects/world-object';
 import type { World } from '../../world';
@@ -188,8 +189,35 @@ export class ComparisonController {
   }
 }
 
-export function createComparison(runtime: Runtime, options: ComparisonOptions) {
+export type DividerOptions = { divider?: boolean; dividerLabel?: string };
+type ComparisonViewer = { runtime: Runtime; canvas: HTMLCanvasElement };
+
+export function createComparison(runtime: Runtime, options: ComparisonOptions): ComparisonController;
+export function createComparison(
+  viewer: ComparisonViewer,
+  options: ComparisonOptions & DividerOptions
+): ComparisonController;
+export function createComparison(target: Runtime | ComparisonViewer, options: ComparisonOptions & DividerOptions) {
+  const viewer = 'runtime' in target ? target : undefined;
+  const container = viewer?.canvas.parentElement;
+  if (options.divider && !container) throw new Error('A comparison divider needs a mounted viewer with a container');
   const comparison = new ComparisonController(options);
-  comparison.attach(runtime);
-  return comparison;
+  try {
+    comparison.attach('runtime' in target ? target.runtime : target);
+    if (options.divider && container) {
+      const position = container.ownerDocument.defaultView?.getComputedStyle(container).position;
+      if (!position || position === 'static') {
+        const original = container.style.position;
+        container.style.position = 'relative';
+        comparison.addCleanup(() => {
+          if (container.style.position === 'relative') container.style.position = original;
+        });
+      }
+      createComparisonDivider(comparison, { container, label: options.dividerLabel ?? 'Compare images' });
+    }
+    return comparison;
+  } catch (error) {
+    comparison.destroy();
+    throw error;
+  }
 }

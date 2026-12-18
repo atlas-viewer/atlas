@@ -1,15 +1,14 @@
 import { useRuntime } from './use-runtime';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
-export const useFrame = (callback: (time: number) => void, deps: any[] = []) => {
+/** Set continuous to false to observe frames without keeping a demand runtime awake. */
+export const useFrame = (callback: (time: number) => void, deps: any[] = [], { continuous = true } = {}) => {
   const runtime = useRuntime();
-
+  const current = useRef(callback);
   useEffect(() => {
-    if (runtime) {
-      return runtime.registerHook('useFrame', callback);
-    }
-    return () => {
-      // no-op
-    };
-  }, deps);
+    current.current = callback;
+  }, [callback]);
+  useEffect(() => {
+    if (runtime) return runtime.registerHook('useFrame', (time: number) => current.current(time), { continuous });
+  }, [runtime, continuous, ...deps]);
 };

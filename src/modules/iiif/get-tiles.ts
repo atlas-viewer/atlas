@@ -1,32 +1,20 @@
-import { ImageService } from '@iiif/presentation-3';
 import {
   AnnotationNormalized,
   AnnotationPageNormalized,
   CanvasNormalized,
   ManifestNormalized,
 } from '@iiif/presentation-3-normalized';
-import { getId, GetTile } from './shared';
-import { getVaultHelper } from './get-vault-helper';
+import type { GetTile } from './shared';
+import { getTileFromImageService } from './standalone';
+export { getTileFromImageService };
 
-export async function getTileFromImageService(infoJsonId: string, width: number, height: number): Promise<GetTile> {
-  const { loader } = getVaultHelper();
-  const imageService = await loader.loadService({
-    id: infoJsonId,
-    width: width,
-    height: height,
-  });
-
-  return {
-    id: getId(imageService),
-    width: width,
-    height: height,
-    imageService: imageService as ImageService,
-    thumbnail: undefined,
-  };
+// Only Presentation resources require the optional Vault and thumbnail helpers.
+async function getVaultHelper() {
+  return (await import('./get-vault-helper')).getVaultHelper();
 }
 
 export async function getTileFromCanvas(canvas: CanvasNormalized, thumbnailSize = 512): Promise<GetTile[]> {
-  const { vault, loader, helper } = getVaultHelper();
+  const { vault, loader, helper } = await getVaultHelper();
   const tiles = [];
 
   for (const page of canvas.items) {
@@ -59,7 +47,7 @@ export async function getTileFromCanvas(canvas: CanvasNormalized, thumbnailSize 
 }
 
 export async function getTilesFromManifest(manifest: ManifestNormalized) {
-  const { vault } = getVaultHelper();
+  const { vault } = await getVaultHelper();
 
   const tiles: any[] = [];
   for (const canvasRef of manifest.items) {
@@ -71,7 +59,7 @@ export async function getTilesFromManifest(manifest: ManifestNormalized) {
 
 export async function getTiles(manifestId: string): Promise<Array<GetTile>> {
   try {
-    const { vault } = getVaultHelper();
+    const { vault } = await getVaultHelper();
     const manifest = await vault.loadManifest(manifestId);
 
     if (!manifest) {

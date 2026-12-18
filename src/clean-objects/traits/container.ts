@@ -19,7 +19,7 @@ export function append(object: GenericObject<ContainerDefinition>, toAppend: Gen
     const len = object.node.list.length;
     for (let index = 0; index < len; index++) {
       const layer = object.node.list[index];
-      if (layer) {
+      if (layer && !object.node.zone) {
         layer.points = object.node.listPoints.subarray(index * 5, index * 5 + 5);
       }
     }
@@ -28,26 +28,32 @@ export function append(object: GenericObject<ContainerDefinition>, toAppend: Gen
   const index = object.node.list.length * 5;
   const pointValues = toAppend.points;
 
-  // We don't have ownership of the points in a zone.
-  toAppend.points = object.node.listPoints.subarray(object.node.list.length * 5, object.node.list.length * 5 + 5);
-  toAppend.points[0] = 1;
-  toAppend.points[1] = pointValues[1];
-  toAppend.points[2] = pointValues[2];
-  toAppend.points[3] = pointValues[3];
-  toAppend.points[4] = pointValues[4];
+  const slot = object.node.listPoints.subarray(index, index + 5);
+  slot.set(pointValues.subarray(0, 5));
+  if (!object.node.zone) toAppend.points = slot;
 
   if (!object.node.zone) {
     toAppend.node.parent = object as any;
   }
 
-  // Update self.
-  object.points[1] = Math.min(object.points[1], pointValues[1]);
-  object.points[2] = Math.min(object.points[2], pointValues[2]);
-  object.points[3] = Math.max(object.points[3], pointValues[3]);
-  object.points[4] = Math.max(object.points[4], pointValues[4]);
+  // Child points are local to this container. Keep placement separate from
+  // the expanded bounds so a child left of the origin cannot move siblings.
+  const originX = object.node.zone ? 0 : object.points[1] + object.node.originOffsetX;
+  const originY = object.node.zone ? 0 : object.points[2] + object.node.originOffsetY;
+  const factor = object.node.zone ? 1 : object.display.scale;
+  object.points[1] = Math.min(object.points[1], originX + pointValues[1] * factor);
+  object.points[2] = Math.min(object.points[2], originY + pointValues[2] * factor);
+  object.points[3] = Math.max(object.points[3], originX + pointValues[3] * factor);
+  object.points[4] = Math.max(object.points[4], originY + pointValues[4] * factor);
+  if (!object.node.zone) {
+    object.node.originOffsetX = originX - object.points[1];
+    object.node.originOffsetY = originY - object.points[2];
+  }
 
   object.node.list.push(toAppend);
-  object.buffers.filteredPoints = dna(object.node.list.length * 5);
+  if (object.buffers.filteredPoints.length < object.node.listPoints.length) {
+    object.buffers.filteredPoints = dna(object.node.listPoints.length);
+  }
   object.node.order.push(index / 5);
 }
 
@@ -63,7 +69,8 @@ export function insertBefore(object: GenericObject<ContainerDefinition>, item: G
 
   append(object, item);
   const theIdx = object.node.order.pop() as number;
-  object.node.order.splice(beforeIndex, 0, theIdx);
+  object.node.order.splice(object.node.order.indexOf(beforeIndex), 0, theIdx);
+  object.node.ordered = true;
 
   // Schedule job to defrag?
 }
@@ -91,8 +98,20 @@ export function remove(object: GenericObject<ContainerDefinition>, item: Generic
     return;
   }
 
-  item.node.parent = undefined;
+  if (!object.node.zone) {
+    item.points = item.points.slice() as typeof item.points;
+    item.node.parent = undefined;
+  }
   object.node.list[index] = null;
   object.node.order = object.node.order.filter((t) => t !== index);
   object.node.listPoints[index * 5] = 0;
+}
+
+/** Refresh borrowed zone membership coordinates without reassigning child views. */
+export function syncZonePoints(object: GenericObject<ContainerDefinition>) {
+  if (!object.node.zone) return;
+  for (let i = 0; i < object.node.list.length; i++) {
+    const child = object.node.list[i];
+    if (child) object.node.listPoints.set(child.points.subarray(0, 5), i * 5);
+  }
 }

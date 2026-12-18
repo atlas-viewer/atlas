@@ -1,7 +1,8 @@
 import * as base from '@atlas-viewer/dna';
 import type { Strand } from '@atlas-viewer/dna';
 
-export * from '@atlas-viewer/dna';
+export { dnaLength, hidePointsOutsideRegion, mutate } from '@atlas-viewer/dna';
+export type { Strand } from '@atlas-viewer/dna';
 
 // CPU viewport maths needs doubles: at 2^27, float32 loses movements smaller than 8 px.
 // DNA's operations accept either typed array at runtime, but its public Strand type is float32-only.

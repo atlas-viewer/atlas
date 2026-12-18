@@ -324,6 +324,40 @@ function fromMercator(x: number, y: number): Vec2 {
   return [mercatorXToLongitude(x / MERCATOR_SCALE), mercatorYToLatitude(y / MERCATOR_SCALE)];
 }
 
+export type ImageRegistrationPoint = {
+  /** Pixel coordinates in the scan being aligned. */
+  source: readonly [number, number];
+  /** Corresponding position in the containing frame. */
+  target: readonly [number, number];
+};
+
+/**
+ * Fit image pixels directly to local coordinates, without a geographic projection.
+ * Spread the result into WarpedImage options or pass it to image.setTransform().
+ */
+export function createImageRegistration(
+  points: readonly ImageRegistrationPoint[],
+  type: WarpTransformationType = 'affine'
+) {
+  const source: Vec2[] = [];
+  const target: Vec2[] = [];
+  for (const point of points) {
+    const [x, y] = point.source;
+    const [u, v] = point.target;
+    if (![x, y, u, v].every(Number.isFinite)) {
+      throw new WarpTransformError('Image registration coordinates must be finite');
+    }
+    source.push([x, y]);
+    target.push([u, v]);
+  }
+  const forward = fit(type, source, target);
+  return {
+    transformationType: type,
+    transformer: { type, toGeo: forward },
+    lngLatToWorld: (x: number, y: number) => ({ x, y }),
+  };
+}
+
 /**
  * Fits a transformation from image pixel coordinates to lng/lat using the given control points.
  *

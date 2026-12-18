@@ -501,7 +501,7 @@ export const transparent = () => {
 };
 
 export const objectFitCover = () => {
-	const options = [false, true, "start", "end"];
+	const options = [false, true, "start", "end"] as const;
 	const [i, setI] = useState(0);
 	const [cover, setCover] = useState<(typeof options)[number]>(true);
 	return (
@@ -587,7 +587,7 @@ const filterReducer = (state: any, action: any) => {
 	};
 };
 
-const preset = ["default-preset", { canvasBox: true }];
+const preset = ["default-preset", { canvasBox: true }] as const;
 
 export const viewerFilters = () => {
 	const [appliedFilters, dispatch] = React.useReducer(filterReducer, filters);
@@ -609,7 +609,7 @@ export const viewerFilters = () => {
       `}</style>
 			<div style={{ display: "flex", flexDirection: "row", gap: 10 }}>
 				<button onClick={() => dispatch({ type: "reset" })}>Reset</button>
-				{Object.keys(appliedFilters).map((key) => {
+				{(Object.keys(appliedFilters) as Array<keyof typeof filtersMinMax>).map((key) => {
 					const [min, max] = filtersMinMax[key];
 					return (
 						<div key={key}>

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Strand } from '@atlas-viewer/dna';
 import React from 'react';
+import { act, flushRender, renderInAct, setupActEnvironment } from '../../helpers/react-act';
 import { ReactAtlas } from '../../../modules/react-reconciler/reconciler';
 import type { Renderer } from '../../../renderer/renderer';
 import { Runtime } from '../../../renderer/runtime';
@@ -81,12 +82,7 @@ function findPyramid(runtime: Runtime): MapTilePyramid {
   throw new Error('No MapTilePyramid in the world');
 }
 
-async function flushRender() {
-  await Promise.resolve();
-  await Promise.resolve();
-  // Passive effects (onError) flush a little after the commit.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-}
+setupActEnvironment();
 
 describe('map components', () => {
   test('MapObject owns map context and world-object wrapper', async () => {
@@ -97,7 +93,7 @@ describe('map components', () => {
       return null;
     };
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'world',
         null,
@@ -131,7 +127,7 @@ describe('map components', () => {
   test('MapTileLayer defaults to OSM and builds a tile pyramid', async () => {
     const runtime = createRuntime();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'world',
         null,
@@ -160,7 +156,7 @@ describe('map components', () => {
   test('changing bounds rebuilds the tile levels in place', async () => {
     const runtime = createRuntime();
     const render = (bounds: typeof NYC) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         React.createElement(
           'world',
           null,
@@ -201,7 +197,7 @@ describe('map components', () => {
   test('an inline function tile source does not reload the layer on every render', async () => {
     const runtime = createRuntime();
     const render = (prefix: string, key?: string) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         React.createElement(
           'world',
           null,
@@ -223,24 +219,27 @@ describe('map components', () => {
     await flushRender();
     const pyramid = findPyramid(runtime);
     const builds = pyramid.buildCount;
-    expect((pyramid.allImages[0] as MapTiledImage).getImageUrl(0)).toContain('https://a.example/9/');
+    const first = pyramid.allImages[0] as MapTiledImage;
+    expect(first.getImageUrl(0)).toContain('https://a.example/9/');
 
-    // A new function with the same key is the same source.
-    render('https://a.example', 'a');
+    // The current generation retains its provider, even if React supplies a new function.
+    render('https://other.example', 'a');
     await flushRender();
     expect(pyramid.buildCount).toBe(builds);
+    expect(first.getImageUrl(0)).toContain('https://a.example/9/');
 
     render('https://b.example', 'b');
     await flushRender();
     expect(pyramid.buildCount).toBe(builds + 1);
     expect((pyramid.allImages[0] as MapTiledImage).getImageUrl(0)).toContain('https://b.example/9/');
+    expect(first.getImageUrl(0)).toContain('https://a.example/9/');
   });
 
   test('MapObject renders nothing and reports invalid bounds instead of throwing', async () => {
     const runtime = createRuntime();
     const onError = vi.fn();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'world',
         null,
@@ -269,7 +268,7 @@ describe('map components', () => {
     const runtime = createRuntime();
     const onError = vi.fn();
     const render = (input: typeof props) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         React.createElement(
           'world',
           null,
@@ -290,7 +289,7 @@ describe('map components', () => {
   test('low-level map-tiled-image intrinsic renders through reconciler', async () => {
     const runtime = createRuntime();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'world',
         null,

@@ -158,10 +158,8 @@ type PyramidWindow = {
   zoom: number;
   /** `null` when no window could be built for this zoom (e.g. the viewport alone exceeds the tile budget). */
   image: MapTiledImage | null;
-  /** Area (map frame) the window covers. */
+  /** Tile footprint in the map frame, or the attempted viewport for a failed window. */
   rect: WindowRect;
-  /** Reuse bounds based on the margin actually affordable for this window. */
-  reuseRect?: WindowRect;
 };
 
 export const MAP_TILE_PYRAMID_RENDER_OPTIONS: CompositeResourceProps = {
@@ -250,6 +248,8 @@ export class MapTilePyramid extends CompositeResource {
     const { id: _id, ...rest } = props;
     this.config = {
       ...rest,
+      bounds: { ...props.bounds },
+      subdomains: [...(props.subdomains || [])],
       tileSize: props.tileSize ?? 256,
       viewportWindows: props.viewportWindows !== false,
     };
@@ -313,7 +313,8 @@ export class MapTilePyramid extends CompositeResource {
         })
     );
     this.addImages(this.staticImages);
-    this.windowsDirty = this.config.viewportWindows;
+    this.lastTarget = undefined;
+    this.windowsDirty = false;
   }
 
   applyProps(props: any) {
@@ -337,10 +338,10 @@ export class MapTilePyramid extends CompositeResource {
     }
 
     const nextRenderOptions: CompositeResourceProps = {};
-    const source = props.renderOptions ? { ...props, ...props.renderOptions } : props;
+    const renderProps = props.renderOptions ? { ...props, ...props.renderOptions } : props;
     for (const key of RENDER_OPTION_KEYS) {
-      if (typeof source[key] !== 'undefined') {
-        (nextRenderOptions as any)[key] = source[key];
+      if (typeof renderProps[key] !== 'undefined') {
+        (nextRenderOptions as any)[key] = renderProps[key];
       }
     }
     if (props.renderOptions) {
@@ -350,13 +351,15 @@ export class MapTilePyramid extends CompositeResource {
         ...props.renderOptions,
       });
     }
-    super.applyProps(nextRenderOptions);
+    const renderOptionsChanged = RENDER_OPTION_KEYS.some(
+      (key) => nextRenderOptions[key] !== undefined && nextRenderOptions[key] !== this.renderOptions[key]
+    );
 
     let rebuild = false;
     const next = { ...this.config };
 
     if (props.bounds && !sameBounds(props.bounds, next.bounds)) {
-      next.bounds = props.bounds;
+      next.bounds = { ...props.bounds };
       rebuild = true;
     }
     if (typeof props.worldWidth === 'number' && props.worldWidth !== next.worldWidth) {
@@ -371,18 +374,20 @@ export class MapTilePyramid extends CompositeResource {
       next.tileSize = props.tileSize;
       rebuild = true;
     }
-    if (typeof props.sourceKey === 'string' && props.sourceKey !== next.sourceKey) {
-      next.sourceKey = props.sourceKey;
-      next.tileSource = props.tileSource;
-      next.tileUrlTemplate = props.tileUrlTemplate;
-      rebuild = true;
-    } else if (typeof props.sourceKey === 'undefined') {
-      const nextSource = props.tileSource || props.tileUrlTemplate;
-      if (nextSource && nextSource !== (next.tileSource || next.tileUrlTemplate)) {
-        next.tileSource = props.tileSource;
-        next.tileUrlTemplate = props.tileUrlTemplate;
-        rebuild = true;
-      }
+    const sourceKey = 'sourceKey' in props ? props.sourceKey : next.sourceKey;
+    const tileSource = 'tileSource' in props ? props.tileSource : props.tileUrlTemplate ? undefined : next.tileSource;
+    const tileUrlTemplate = 'tileUrlTemplate' in props ? props.tileUrlTemplate : next.tileUrlTemplate;
+    const previousSource = this.tileSource;
+    const source = tileSource || tileUrlTemplate || DEFAULT_OSM_TILE_TEMPLATE;
+    // A key pins a function to the generation that supplied it. Templates compare by value.
+    const sameKeyedFunction =
+      sourceKey !== undefined && typeof source === 'function' && typeof previousSource === 'function';
+    const sourceChanged = sourceKey !== next.sourceKey || (source !== previousSource && !sameKeyedFunction);
+    rebuild ||= sourceChanged;
+    if (sourceChanged || !sameKeyedFunction) {
+      next.sourceKey = sourceKey;
+      next.tileSource = tileSource;
+      next.tileUrlTemplate = tileUrlTemplate;
     }
     if (props.subdomains && !sameList(props.subdomains, next.subdomains)) {
       next.subdomains = [...props.subdomains];
@@ -392,58 +397,83 @@ export class MapTilePyramid extends CompositeResource {
       next.retina = props.retina;
       rebuild = true;
     }
-    for (const key of [
-      'minZoom',
-      'maxZoom',
-      'maxQualityLevels',
-      'maxTilesPerLayer',
-      'maxTotalTiles',
-      'maxTilesPerWindow',
-      'windowMargin',
-    ] as const) {
+    for (const key of ['minZoom', 'maxZoom', 'maxQualityLevels', 'maxTilesPerLayer', 'maxTotalTiles'] as const) {
       if (typeof props[key] === 'number' && props[key] !== next[key]) {
         (next as any)[key] = props[key];
         rebuild = true;
       }
     }
-    if (typeof props.viewportWindows === 'boolean' && props.viewportWindows !== next.viewportWindows) {
-      next.viewportWindows = props.viewportWindows;
-      rebuild = true;
-    }
-
+    next.viewportWindows = props.viewportWindows ?? next.viewportWindows;
+    next.maxTilesPerWindow = props.maxTilesPerWindow ?? next.maxTilesPerWindow;
+    next.windowMargin = props.windowMargin ?? next.windowMargin;
+    this.validateWindows(next);
     if (!rebuild) {
+      const budgetChanged = next.maxTilesPerWindow !== this.config.maxTilesPerWindow;
+      const windowsToggled = next.viewportWindows !== this.config.viewportWindows;
+      this.config = next;
+      super.applyProps(nextRenderOptions);
+      if (!next.viewportWindows && this.windows.size) {
+        this.refreshWindows();
+      } else if (budgetChanged) {
+        for (const [zoom, window] of this.windows) {
+          if (!window.image) this.windows.delete(zoom);
+        }
+        this.windowsDirty = !!this.lastTarget;
+      }
+      if (budgetChanged || windowsToggled || renderOptionsChanged) this.invalidateWorld();
       return;
     }
 
-    this.validateWindows(next);
     const plan = planMapTileLevels(next);
     const sizeChanged = next.worldWidth !== this.config.worldWidth || next.worldHeight !== this.config.worldHeight;
     this.config = next;
+    super.applyProps(nextRenderOptions);
     if (sizeChanged) {
       this.display.width = next.worldWidth;
       this.display.height = next.worldHeight;
-      this.points.set([1, 0, 0, next.worldWidth, next.worldHeight]);
-      this.display.points.set([1, 0, 0, next.worldWidth, next.worldHeight]);
+      this.points[3] = this.points[1] + next.worldWidth;
+      this.points[4] = this.points[2] + next.worldHeight;
+      this.display.points[3] = this.display.points[1] + next.worldWidth;
+      this.display.points[4] = this.display.points[2] + next.worldHeight;
+      this.__owner.value?.invalidateLayerSelection();
     }
     this.plan = plan;
     this.rebuildStaticLevels();
     this._sortByScales();
+    this.invalidateWorld();
+  }
+
+  private invalidateWorld() {
     this.__revision++;
+    let owner = this.__owner.value;
+    while (owner && !owner.__world) owner = owner.__owner.value;
+    owner?.__world?.triggerRepaint();
   }
 
   // --- viewport windows ---------------------------------------------------------------------
 
   getAllPointsAt(target: Strand, aggregate?: Strand, scale?: number): Paint[] {
-    if (this.config.viewportWindows && scale && scale > 0 && target[3] - target[1] > 1 && target[4] - target[2] > 1) {
-      this.lastTarget = {
-        x1: target[1] - this.x,
-        y1: target[2] - this.y,
-        x2: target[3] - this.x,
-        y2: target[4] - this.y,
+    const width = target[3] - target[1];
+    const height = target[4] - target[2];
+    // A direct one-unit square query can be a hit test. Render selections carry an aggregate.
+    if (
+      this.config.viewportWindows &&
+      scale &&
+      scale > 0 &&
+      width > 0 &&
+      height > 0 &&
+      (aggregate || width !== 1 || height !== 1)
+    ) {
+      const viewport = {
+        x1: Math.max(0, target[1] - this.x),
+        y1: Math.max(0, target[2] - this.y),
+        x2: Math.min(this.config.worldWidth, target[3] - this.x),
+        y2: Math.min(this.config.worldHeight, target[4] - this.y),
       };
-      this.lastScale = scale;
-      if (this.needsWindowRefresh()) {
-        this.windowsDirty = true;
+      if (viewport.x1 < viewport.x2 && viewport.y1 < viewport.y2) {
+        this.lastTarget = viewport;
+        this.lastScale = scale;
+        this.windowsDirty = this.needsWindowRefresh();
       }
     }
     return super.getAllPointsAt(target, aggregate, scale);
@@ -493,16 +523,16 @@ export class MapTilePyramid extends CompositeResource {
     if (!existing.image) {
       // A failed budget attempt is stable until the viewport changes. A smaller
       // viewport may fit, so retry even when it is contained in the old rectangle.
-      return Object.keys(target).every(
-        (key) => target[key as keyof WindowRect] === existing.rect[key as keyof WindowRect]
-      );
+      const { rect } = existing;
+      return target.x1 === rect.x1 && target.x2 === rect.x2 && target.y1 === rect.y1 && target.y2 === rect.y2;
     }
-    const rect = existing.reuseRect || existing.rect;
+    const { rect, image } = existing;
     return (
-      (rect.x1 <= 0 || target.x1 >= rect.x1) &&
-      (rect.y1 <= 0 || target.y1 >= rect.y1) &&
-      (rect.x2 >= this.config.worldWidth || target.x2 <= rect.x2) &&
-      (rect.y2 >= this.config.worldHeight || target.y2 <= rect.y2)
+      image.tileCoordinates.length <= (this.config.maxTilesPerWindow ?? DEFAULT_MAP_MAX_TILES_PER_WINDOW) &&
+      target.x1 >= rect.x1 &&
+      target.y1 >= rect.y1 &&
+      target.x2 <= rect.x2 &&
+      target.y2 <= rect.y2
     );
   }
 
@@ -519,64 +549,67 @@ export class MapTilePyramid extends CompositeResource {
     const halfW = (target.x2 - target.x1) / 2;
     const halfH = (target.y2 - target.y1) / 2;
 
-    let currentMargin = margin;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const rect: WindowRect = {
-        x1: Math.max(0, cx - halfW * (1 + currentMargin)),
-        y1: Math.max(0, cy - halfH * (1 + currentMargin)),
-        x2: Math.min(worldWidth, cx + halfW * (1 + currentMargin)),
-        y2: Math.min(worldHeight, cy + halfH * (1 + currentMargin)),
-      };
-      if (rect.x2 <= rect.x1 || rect.y2 <= rect.y1) {
-        return { zoom, image: null, rect: { ...target } };
-      }
-
-      const region = projection.worldRectToLngLatBounds({
+    const regionFor = (rect: WindowRect) =>
+      projection.worldRectToLngLatBounds({
         x: rect.x1,
         y: rect.y1,
         width: rect.x2 - rect.x1,
         height: rect.y2 - rect.y1,
       });
-      const estimated = estimateFiniteTileGridCoverage({ bounds, zoom, region });
-      if (estimated.count <= maxTiles) {
-        const image = new MapTiledImage({
-          id: `${this.baseId}-z${zoom}-w${++windowCounter}`,
-          bounds,
-          worldWidth,
-          worldHeight,
-          zoom,
-          scaleFactor,
-          tileSize,
-          tileSource: this.tileSource,
-          subdomains: this.config.subdomains,
-          retina: this.config.retina,
-          region,
-          maxTiles,
-        });
-        const slackX = (halfW * currentMargin) / 2;
-        const slackY = (halfH * currentMargin) / 2;
-        const reuseRect = {
-          x1: rect.x1 <= 0 ? 0 : rect.x1 + slackX,
-          y1: rect.y1 <= 0 ? 0 : rect.y1 + slackY,
-          x2: rect.x2 >= worldWidth ? worldWidth : rect.x2 - slackX,
-          y2: rect.y2 >= worldHeight ? worldHeight : rect.y2 - slackY,
-        };
-        return { zoom, image, rect, reuseRect };
-      }
+    const fits = (region: MapBounds) => {
+      const { count } = estimateFiniteTileGridCoverage({ bounds, zoom, region });
+      return count > 0 && count <= maxTiles;
+    };
+    let region = regionFor(target);
+    if (!fits(region)) return { zoom, image: null, rect: target };
 
-      if (currentMargin <= 0) {
-        // The viewport alone needs more tiles than allowed; skip this level.
+    // Keep the viewport-only candidate if every margin would add too many tiles.
+    let currentMargin = margin;
+    for (let attempt = 0; attempt < 5 && currentMargin > 0; attempt++) {
+      const candidate = regionFor({
+        x1: Math.max(0, cx - halfW * (1 + currentMargin)),
+        y1: Math.max(0, cy - halfH * (1 + currentMargin)),
+        x2: Math.min(worldWidth, cx + halfW * (1 + currentMargin)),
+        y2: Math.min(worldHeight, cy + halfH * (1 + currentMargin)),
+      });
+      if (fits(candidate)) {
+        region = candidate;
         break;
       }
       currentMargin = Math.max(0, currentMargin / 2 - 0.01);
     }
-    return { zoom, image: null, rect: { ...target } };
+
+    const image = new MapTiledImage({
+      id: `${this.baseId}-z${zoom}-w${++windowCounter}`,
+      bounds,
+      worldWidth,
+      worldHeight,
+      zoom,
+      scaleFactor,
+      tileSize,
+      tileSource: this.tileSource,
+      subdomains: this.config.subdomains,
+      retina: this.config.retina,
+      region,
+      maxTiles,
+    });
+    const points = image.points;
+    const last = points.length - 5;
+    return {
+      zoom,
+      image,
+      rect: {
+        x1: image.minTileX === coverage.minTileX ? 0 : points[1],
+        y1: image.minTileY === coverage.minTileY ? 0 : points[2],
+        x2: image.maxTileX === coverage.maxTileX ? worldWidth : points[last + 3],
+        y2: image.maxTileY === coverage.maxTileY ? worldHeight : points[last + 4],
+      },
+    };
   }
 
   refreshWindows = (): void => {
-    if (!this.config.viewportWindows || !this.lastTarget) {
-      return;
-    }
+    if (!this.lastTarget) return;
+    this.windowsDirty = false;
     const required = new Set(this.requiredWindowZooms());
     const target = this.lastTarget;
     let changed = false;

@@ -126,3 +126,9 @@ describe('indexed native annotation boxes', () => {
     expect(scheduled).toHaveBeenCalled();
   });
 });
+
+test('native marks preserve fractional CSS pixel strokes', () => {
+  const box = makeBox(0, { style: { border: '1.5px solid red', outline: '2.5px solid blue' } });
+  expect(parseFloat(box.props.style!.borderWidth!)).toBe(1.5);
+  expect(parseFloat(box.props.style!.outlineWidth!)).toBe(2.5);
+});

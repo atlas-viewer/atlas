@@ -4,7 +4,7 @@ import { TransitionManager } from '../../modules/transition-manager/transition-m
 describe('Transition manager', () => {
   test('runs the completion callback once and does not carry it into the next transition', () => {
     const target = dna([1, 0, 0, 100, 100]);
-    const tm = new TransitionManager({ target } as any);
+    const tm = new TransitionManager({ invalidate: vi.fn(), target } as any);
     const callback = vi.fn();
     tm.applyTransition(dna([1, 10, 10, 110, 110]), undefined, {
       duration: 100,
@@ -22,7 +22,7 @@ describe('Transition manager', () => {
 
   test('runTransition - left to right', () => {
     const buffer = dna([1, -100, -100, 100, 100]);
-    const tm = new TransitionManager({ target: buffer } as any);
+    const tm = new TransitionManager({ invalidate: vi.fn(), target: buffer } as any);
 
     tm.customTransition((transition) => {
       transition.to = dna([1, 100, 100, 300, 300]);
@@ -53,7 +53,7 @@ describe('Transition manager', () => {
   });
   test('runTransition - right to left', () => {
     const buffer = dna([1, 100, 100, 300, 300]);
-    const tm = new TransitionManager({ target: buffer } as any);
+    const tm = new TransitionManager({ invalidate: vi.fn(), target: buffer } as any);
 
     tm.customTransition((transition) => {
       transition.to = dna([1, -100, -100, 100, 100]);
@@ -92,6 +92,7 @@ describe('Transition manager', () => {
   test('constrainTarget animates toward a constrained arbitrary target', () => {
     const buffer = dna([1, 0, 0, 100, 100]);
     const tm = new TransitionManager({
+      invalidate: vi.fn(),
       target: buffer,
       updateNextFrame: vi.fn(),
       constrainTarget: vi.fn(() => [true, dna([1, -25, -25, 125, 125])]),
@@ -114,7 +115,7 @@ describe('Transition manager', () => {
   // nothing else re-triggers a correction.
   test('runTransition clamps an overshooting delta to the transition\'s end value, not wherever a non-monotonic easing curve lands past t=1', () => {
     const buffer = dna([1, 0, 0, 0, 0]);
-    const tm = new TransitionManager({ target: buffer } as any);
+    const tm = new TransitionManager({ invalidate: vi.fn(), target: buffer } as any);
 
     // Shaped like easeOutQuart: strictly increasing on [0,1], reaching 1 at
     // t=1, then curving back down for t>1 -- exactly the failure mode an
@@ -146,6 +147,7 @@ describe('Transition manager constrainBounds', () => {
   test('clears isConstraining when nothing needed correcting', () => {
     const target = dna([1, 0, 0, 100, 100]);
     const runtime = {
+      invalidate: vi.fn(),
       target,
       // Reports nothing out of bounds -- the branch that matters here.
       constrainBounds: () => [false, dna(target)],
@@ -163,6 +165,7 @@ describe('Transition manager constrainBounds', () => {
   test('leaves isConstraining true while a real correction is in flight', () => {
     const target = dna([1, -500, -500, -400, -400]);
     const runtime = {
+      invalidate: vi.fn(),
       target,
       updateNextFrame: () => {},
       constrainBounds: () => [true, dna([1, 0, 0, 100, 100])],

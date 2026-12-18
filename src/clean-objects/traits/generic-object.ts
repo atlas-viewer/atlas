@@ -70,6 +70,9 @@ export type ContainerDefinition<Contains extends GenericObject = GenericObject> 
   readonly type: 'container';
   list: Array<Contains | null>;
   listPoints: Strand;
+  /** Difference between placement and the expanded bounds' top-left corner. */
+  originOffsetX: number;
+  originOffsetY: number;
   lazy: boolean;
   zone: boolean;
   hidden: boolean;
@@ -171,6 +174,8 @@ export function genericObjectDefaults(
             list: [],
             crop: dna(5),
             listPoints: dna(20), // Seems like a good default.
+            originOffsetX: 0,
+            originOffsetY: 0,
             cropped: false,
             order: [],
             ordered: false,
@@ -234,18 +239,20 @@ export function applyGenericObjectProps(
   }
 
   if (target) {
+    const x = target.x ?? 0;
+    const y = target.y ?? 0;
     const width = props.display ? props.display.width : target.width;
     const scale = target.width / width;
 
     if (
-      target.width !== toObject.display.width ||
-      target.height !== toObject.display.height ||
-      target.x !== toObject.points[1] ||
-      target.y !== toObject.points[2] ||
+      target.width !== toObject.display.width * toObject.display.scale ||
+      target.height !== toObject.display.height * toObject.display.scale ||
+      x !== toObject.points[1] + (toObject.node.type === 'container' ? toObject.node.originOffsetX : 0) ||
+      y !== toObject.points[2] + (toObject.node.type === 'container' ? toObject.node.originOffsetY : 0) ||
       scale !== toObject.display.scale
     ) {
       didUpdate = true;
-      const targetPoints = DnaFactory.singleBox(target.width, target.height, target.x, target.y);
+      const targetPoints = DnaFactory.singleBox(target.width, target.height, x, y);
       if (isTransitional && toObject.transitions.parsed.target) {
         // Transition to target
         applyObjectTransition(toObject, 'target', targetPoints, toObject.transitions.parsed.target);
@@ -260,16 +267,36 @@ export function applyGenericObjectProps(
       } else {
         toObject.points.set(targetPoints);
       }
+      if (toObject.node.type === 'container') {
+        toObject.node.originOffsetX = 0;
+        toObject.node.originOffsetY = 0;
+        if (!(isTransitional && toObject.transitions.parsed.target)) {
+          for (const child of toObject.node.list) {
+            if (!child || !child.points[0]) continue;
+            const childScale = toObject.node.zone ? 1 : scale;
+            const childX = toObject.node.zone ? 0 : x;
+            const childY = toObject.node.zone ? 0 : y;
+            toObject.points[1] = Math.min(toObject.points[1], childX + child.points[1] * childScale);
+            toObject.points[2] = Math.min(toObject.points[2], childY + child.points[2] * childScale);
+            toObject.points[3] = Math.max(toObject.points[3], childX + child.points[3] * childScale);
+            toObject.points[4] = Math.max(toObject.points[4], childY + child.points[4] * childScale);
+          }
+          if (!toObject.node.zone) {
+            toObject.node.originOffsetX = x - toObject.points[1];
+            toObject.node.originOffsetY = y - toObject.points[2];
+          }
+        }
+      }
 
       toObject.display.scale = scale;
       toObject.display.width = target.width / scale;
       toObject.display.height = target.height / scale;
-      toObject.display.x = target.x / scale;
-      toObject.display.y = target.y / scale;
+      toObject.display.x = x / scale;
+      toObject.display.y = y / scale;
 
       const displayPoints =
         scale !== 1
-          ? DnaFactory.singleBox(target.width / scale, target.height / scale, target.x, target.y)
+          ? DnaFactory.singleBox(target.width / scale, target.height / scale, x / scale, y / scale)
           : toObject.points;
 
       if (isTransitional && toObject.transitions.parsed.display && scale !== 1) {
@@ -298,7 +325,7 @@ export function objectForEach<Contains extends GenericObject<any> = GenericObjec
     for (let _index = 0; _index < len; _index++) {
       const index = object.node.ordered ? object.node.order[_index] : _index;
       const layer = object.node.list[index];
-      cb(layer as any, index);
+      if (layer) cb(layer as any, index);
     }
   }
 }

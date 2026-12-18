@@ -30,8 +30,7 @@ export type PresetArgs = {
   viewport: Viewer;
   forceRefresh: () => void;
   controllerConfig?: any;
-  interactionMode?: 'popmotion' | 'pdf-scroll-zone';
-  runtimeOptions?: RuntimeOptions;
+  runtimeOptions?: Partial<RuntimeOptions>;
   containerElement?: HTMLDivElement;
   canvasElement?: HTMLCanvasElement;
   parityCanvasElement?: HTMLCanvasElement;

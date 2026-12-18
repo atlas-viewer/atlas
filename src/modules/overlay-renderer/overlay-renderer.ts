@@ -1,5 +1,6 @@
 import { ViewportClipHosts } from '../comparison/clip-hosts';
 import type { LayerContext } from '../comparison/geometry';
+import { compositionClipPath } from './composition-clip-path';
 import type { PaintSelectionOptions } from '../../world-objects/paint';
 import type { Strand } from '@atlas-viewer/dna';
 import { Box } from '../../objects/box';
@@ -23,8 +24,10 @@ export type OverlayRendererOptions = {
 
 export class OverlayRenderer implements Renderer {
   readonly supportsViewportClip = true;
+  readonly supportsCompositionContext = true;
   private clipHosts: ViewportClipHosts;
   private layerContext?: LayerContext;
+  private composedHosts = new WeakSet<HTMLElement>();
   htmlContainer: HTMLDivElement;
   visible: Array<Text | Box | SpacialContent> = [];
   previousVisible: Array<Text | Box | SpacialContent> = [];
@@ -319,7 +322,14 @@ export class OverlayRenderer implements Renderer {
         const element: HTMLDivElement = paint.__host.element;
         element.style.zIndex = `${this.zIndex}`;
 
-        if (paint.props.relativeStyle) {
+        const composition = this.layerContext?.composition;
+        if (composition) {
+          const localScale = paint.props.relativeStyle ? 1 : scale || 1;
+          element.style.transform = `${this.viewTransform}matrix(${composition.transform.join(',')}) translate(${x}px, ${y}px) scale(${localScale})`;
+          element.style.clipPath = compositionClipPath(composition, x, y, localScale);
+          element.style.opacity = String(composition.opacity * (this.boxOpacity(paint) ?? 1));
+          this.composedHosts.add(element);
+        } else if (paint.props.relativeStyle) {
           element.style.transform = `${this.viewTransform}translate(${Math.round(x)}px, ${Math.round(y)}px)`;
           // element.style.transformOrigin = '0px 0px';
         } else {
@@ -329,6 +339,11 @@ export class OverlayRenderer implements Renderer {
           // element.style.transformOrigin = '0px 0px';
         }
 
+        if (!composition && this.composedHosts.delete(element)) {
+          element.style.clipPath = '';
+          const opacity = this.boxOpacity(paint);
+          element.style.opacity = opacity === undefined ? '' : String(opacity);
+        }
         if (this.previousVisible.indexOf(paint) === -1) {
           this.htmlContainer.appendChild(this.clipHosts.root(element));
         }
@@ -338,6 +353,15 @@ export class OverlayRenderer implements Renderer {
         }
       }
     }
+  }
+
+  private boxOpacity(paint: Text | Box) {
+    if (!(paint instanceof Box)) return undefined;
+    return (
+      (paint.pressing ? paint.props.pressStyles?.opacity : undefined) ??
+      (paint.hovering ? paint.props.hoverStyles?.opacity : undefined) ??
+      paint.props.style?.opacity
+    );
   }
 
   pendingUpdate(): boolean {

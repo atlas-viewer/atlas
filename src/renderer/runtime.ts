@@ -1,3 +1,4 @@
+import type { CameraMotion } from '../camera-motion';
 import type { ComparisonController } from '../modules/comparison/comparison';
 import {
   compose,
@@ -42,6 +43,8 @@ export type ViewportChangeEvent = {
   /** CSS pixels per world unit. Invert this for world units per CSS pixel. */
   scaleFactor: number;
   rotation: number;
+  /** Horizontal camera reflection in screen space. */
+  flip?: boolean;
 };
 const MIN = Number.MIN_VALUE + 1;
 
@@ -66,6 +69,10 @@ export type HookOptions = {
 };
 
 export type RuntimeOptions = {
+  motion?: CameraMotion;
+  /** Continuous by default. Demand mode sleeps until the viewer has work. */
+  frameMode?: 'always' | 'demand';
+  onScheduledUpdateError?: (error: unknown) => void;
   visibilityRatio: number;
   maxOverZoom: number;
   maxUnderZoom: number;
@@ -95,6 +102,7 @@ export class Runtime {
 
   set x(x: number) {
     this.target[1] = x;
+    this.invalidate();
   }
 
   get y(): number {
@@ -103,6 +111,7 @@ export class Runtime {
 
   set y(y: number) {
     this.target[2] = y;
+    this.invalidate();
   }
 
   get x2(): number {
@@ -111,6 +120,7 @@ export class Runtime {
 
   set x2(x2: number) {
     this.target[3] = x2;
+    this.invalidate();
   }
 
   get y2(): number {
@@ -119,6 +129,7 @@ export class Runtime {
 
   set y2(y2: number) {
     this.target[4] = y2;
+    this.invalidate();
   }
 
   get width(): number {
@@ -127,6 +138,7 @@ export class Runtime {
 
   set width(width: number) {
     this.target[3] = this.target[1] + width;
+    this.invalidate();
   }
 
   get height(): number {
@@ -134,7 +146,8 @@ export class Runtime {
   }
 
   set height(height: number) {
-    this.target[4] = this.target[2] = height;
+    this.target[4] = this.target[2] + height;
+    this.invalidate();
   }
 
 
@@ -195,7 +208,35 @@ export class Runtime {
   }
 
   renderer: Renderer;
-  world: World;
+  private _world!: World;
+  private unsubscribeWorld?: () => void;
+  private unsubscribeWorldWakeup?: () => void;
+
+  get world() {
+    return this._world;
+  }
+
+  set world(world: World) {
+    if (world === this._world || this.disposed) return;
+    this.unsubscribeWorld?.();
+    this.unsubscribeWorldWakeup?.();
+    this.scheduledUpdates = new Set();
+    this._world = world;
+    this.unsubscribeWorldWakeup = world.addWakeupSubscriber(this.scheduleFrame);
+    this.unsubscribeWorld = world.addLayoutSubscriber((type: string) => {
+      if (type === 'repaint' || type === 'zone-changed') {
+        this.invalidate();
+      }
+      if (type === 'recalculate-world-size') {
+        if (!this.manualHomePosition) {
+          this.setHomePosition();
+          this.goHome();
+        }
+        this.updateFocalPosition();
+      }
+    });
+    this.invalidate();
+  }
   target: Strand;
   homePosition: Strand;
   manualHomePosition: boolean;
@@ -208,16 +249,68 @@ export class Runtime {
   lastTarget = dna(5);
   zoomBuffer = dna(5);
   logNextRender = false;
-  pendingUpdate = true;
+  private _pendingUpdate = true;
+  private started = false;
+  private stopped = false;
+  private rendering = false;
+  private sleeping = false;
+  private worldWasAnimating = false;
+  private continuousHooks = new Set<(arg: unknown) => void>();
+  private scheduledUpdates = new Set<() => void | Promise<void>>();
+
+  get pendingUpdate() {
+    return this._pendingUpdate;
+  }
+
+  set pendingUpdate(pending: boolean) {
+    if (this.disposed) return;
+    this._pendingUpdate = pending;
+    if (pending) this.scheduleFrame();
+  }
+
+  /** Request a frame after changing scene state or editing a shared buffer directly. */
+  invalidate = () => {
+    this.pendingUpdate = true;
+  };
+
+  private scheduleFrame = () => {
+    if (!this.started || this.stopped || this.disposed || this.rendering || this.stopId !== undefined) return;
+    if (this.idle && this.options.frameMode === 'demand') return;
+    this.stopId = window.requestAnimationFrame((t) => {
+      this.stopId = undefined;
+      this.render(t);
+    });
+  };
+
+  private needsFrame() {
+    if (this.options.frameMode !== 'demand') return true;
+    if (this.idle) return false;
+    return this.pendingUpdate ||
+      this.panMomentumActive ||
+      this.continuousHooks.size > 0 ||
+      this.world.triggerQueue.length > 0 ||
+      this.worldWasAnimating ||
+      this.transitionManager.hasPending() ||
+      (this.renderer.needsFrame?.() ?? this.renderer.pendingUpdate());
+  }
+
   isCommitting = false;
   firstRender = true;
   lastTime: number;
   stopId?: number;
-  mode: ViewerMode = 'explore';
+  private _mode: ViewerMode = 'explore';
+
+  get mode() { return this._mode; }
+  set mode(mode: ViewerMode) {
+    if (mode === this._mode) return;
+    this._mode = mode;
+    this.invalidate();
+  }
   /** Set by the touch controller. Opt in without changing sketch tool ownership. */
   sketchTouchNavigation: 'none' | 'two-finger' = 'none';
   sketchPanOverride = false;
   private viewportSubscribers = new Set<(event: ViewportChangeEvent) => void>();
+  private syncDisposers = new Set<() => void>();
   private lastViewportState: number[] = [];
   controllers: RuntimeController[] = [];
   controllersRunning = false;
@@ -235,7 +328,9 @@ export class Runtime {
   };
   fpsLimit: number | undefined;
   options: RuntimeOptions;
-  private unsubscribeWorld: () => void;
+  get motion() { return this.options.motion; }
+  set motion(motion: CameraMotion | undefined) { this.options.motion = motion; }
+  get isDisposed() { return this.disposed; }
   private disposed = false;
   hookOptions: HookOptions = {
     filters: {
@@ -269,30 +364,20 @@ export class Runtime {
     this.target = DnaFactory.projection(target);
     this.manualHomePosition = false;
     this.pendingUpdate = true;
-    this.homePosition = DnaFactory.projection(this.world);
+    // Keep a valid reference viewport while the first image is loading.
+    this.homePosition = this.target.slice();
+    this.setHomePosition();
     this.manualFocalPosition = false;
     this.focalPosition = this.target; // Follow target by default.
     this.updateFocalPosition();
     this.transitionManager = new TransitionManager(this);
     this.aggregate = scale(1);
-    this.unsubscribeWorld = this.world.addLayoutSubscriber((type: string) => {
-      if (type === 'repaint' || type === 'zone-changed') {
-        this.pendingUpdate = true;
-      }
-      if (type === 'recalculate-world-size') {
-        if (!this.manualHomePosition) {
-          this.setHomePosition();
-          this.goHome();
-        } else {
-          // recalculate world size?
-        }
-        this.updateFocalPosition();
-      }
-    });
     this.lastTime = performance.now();
     this.controllers = controllers;
     this.homePaddingPx = undefined;
     try {
+      this.renderer.setInvalidate?.(this.invalidate);
+      this.started = true;
       this.render(this.lastTime);
       this.startControllers();
     } catch (error) {
@@ -302,12 +387,43 @@ export class Runtime {
   }
 
   setHomePosition(position?: Projection) {
-    this.homePosition.set(DnaFactory.projection(position ? position : this.world));
+    if (position || (this.world.width > 0 && this.world.height > 0)) {
+      this.homePosition.set(DnaFactory.projection(position ?? this.world));
+    } else {
+      this.homePosition.set(this.target);
+    }
     this.pendingUpdate = true;
   }
 
-  setHomePaddingPx(px?: number | { left?: number; right?: number; top?: number; bottom?: number }) {
-    this.homePaddingPx = px;
+  private baseHomePaddingPx: Runtime['homePaddingPx'];
+  private readonly homeInsets = new Map<symbol, { side: 'left' | 'right' | 'top' | 'bottom'; pixels: number }>();
+
+  setHomePaddingPx(px?: Runtime['homePaddingPx']) {
+    this.baseHomePaddingPx = px;
+    this.applyHomePadding(this.homeInsets.size > 0);
+  }
+
+  /** @internal Edge-aligned controls on the same side overlap, so reserve the largest extent. */
+  setHomeInsetPx(token: symbol, side: 'left' | 'right' | 'top' | 'bottom', pixels: number) {
+    if (this.disposed) return;
+    if (pixels > 0) this.homeInsets.set(token, { side, pixels });
+    else this.homeInsets.delete(token);
+    this.applyHomePadding(true);
+  }
+
+  private applyHomePadding(refit: boolean) {
+    let padding = this.baseHomePaddingPx;
+    if (this.homeInsets.size) {
+      const base = this.normalizePadding(padding);
+      padding = { ...base };
+      for (const { side, pixels } of this.homeInsets.values()) {
+        padding[side] = Math.max(padding[side]!, base[side] + pixels);
+      }
+    }
+    const atHome = refit && !this.transitionManager.hasPending() && this.isViewportAtHome();
+    this.homePaddingPx = padding;
+    this.transitionManager.retargetHome();
+    if (atHome) this.goHome();
     this.pendingUpdate = true;
   }
 
@@ -319,10 +435,10 @@ export class Runtime {
     if (this.controllersRunning) {
       return;
     }
+    this.controllersRunning = true;
     for (const controller of this.controllers) {
       this.controllerStopFunctions.push(controller.start(this));
     }
-    this.controllersRunning = true;
   }
 
   stopControllers() {
@@ -352,7 +468,7 @@ export class Runtime {
   addController(controller: RuntimeController) {
     this.controllers.push(controller);
     if (this.controllersRunning) {
-      controller.start(this);
+      this.controllerStopFunctions.push(controller.start(this));
     }
     this.pendingUpdate = true;
   }
@@ -372,25 +488,27 @@ export class Runtime {
 
   setOptions(options: Partial<RuntimeOptions>) {
     this.options = { ...this.options, ...options };
+    this.invalidate();
   }
 
   setResourceTransitionKey(key: string | number | undefined) {
     if (!this.hasResourceTransitionKey) {
       this.hasResourceTransitionKey = true;
       this.resourceTransitionKey = key;
-      return;
+      return false;
     }
     if (this.resourceTransitionKey === key) {
-      return;
+      return false;
     }
     this.resourceTransitionKey = key;
     if (typeof key === 'undefined') {
-      return;
+      return false;
     }
     if (this.renderer.resetImageFadeState) {
       this.renderer.resetImageFadeState();
     }
     this.resetReadyState('resource-transition-key-change');
+    return true;
   }
 
   async preloadImages(urls: readonly string[], options?: { signal?: AbortSignal }) {
@@ -438,8 +556,11 @@ export class Runtime {
   ): { x: number; y: number; width: number; height: number } {
     // Get actual canvas dimensions in CSS pixels
     const rendererPosition = this.getRendererScreenPosition();
-    const canvasWidth = rendererPosition?.width || this.width;
-    const canvasHeight = rendererPosition?.height || this.height;
+    // Hidden or headless canvases can have backing dimensions without a DOM rect.
+    // The viewport width/height themselves are world units and vary with zoom.
+    const fallbackScale = rendererPosition?.width && rendererPosition.height ? 1 : this.getScaleFactor();
+    const canvasWidth = rendererPosition?.width || this.width * fallbackScale;
+    const canvasHeight = rendererPosition?.height || this.height * fallbackScale;
 
     // Use provided padding or fall back to default homePaddingPx
     const paddingPx = options.paddingPx !== undefined ? options.paddingPx : this.homePaddingPx;
@@ -581,10 +702,10 @@ export class Runtime {
     if (hasPadding || this.viewRotation) {
       // Use the new padding-aware calculation
       const target = this.getHomeTarget(options);
-      this.target[1] = Math.round(target.x);
-      this.target[2] = Math.round(target.y);
-      this.target[3] = Math.round(target.x + target.width);
-      this.target[4] = Math.round(target.y + target.height);
+      this.target[1] = target.x;
+      this.target[2] = target.y;
+      this.target[3] = target.x + target.width;
+      this.target[4] = target.y + target.height;
     } else {
       // Original behavior without padding
       const scaleFactor = this.getScaleFactor();
@@ -631,6 +752,7 @@ export class Runtime {
     this.constrainBounds(this.target);
 
     this.updateControllerPosition();
+    this.invalidate();
   }
 
   /**
@@ -648,7 +770,7 @@ export class Runtime {
     // Step 1. Do we need to calculate a new focal point?
 
     if (this.transitionManager.hasPending()) {
-      this.transitionManager.stopTransition();
+      this.transitionManager.stopTransition({ preserveResume: true });
     }
 
     // @todo figure out if there is some focal point that we can trim, given the resize request.
@@ -663,10 +785,10 @@ export class Runtime {
     const height = Math.max(focalHeight, focalWidth / aspect);
     const x = this.focalPosition[1] - (width - focalWidth) / 2;
     const y = this.focalPosition[2] - (height - focalHeight) / 2;
-    this.target[1] = Math.round(x);
-    this.target[2] = Math.round(y);
-    this.target[3] = Math.round(x + width);
-    this.target[4] = Math.round(y + height);
+    this.target[1] = x;
+    this.target[2] = y;
+    this.target[3] = x + width;
+    this.target[4] = y + height;
 
     this.renderer.resize(toWidth, toHeight);
     this.updateControllerPosition();
@@ -747,12 +869,22 @@ export class Runtime {
   }
 
   private notifyViewportChange() {
+    if (this.viewportSubscribers.size === 0) return;
     const scaleFactor = this.getScaleFactor();
-    const state = [this.target[1], this.target[2], this.target[3], this.target[4], scaleFactor, this.viewRotation];
+    const padding = this.normalizePadding(this.homePaddingPx);
+    const state = [
+      this.target[1], this.target[2], this.target[3], this.target[4], scaleFactor, this.viewRotation, Number(this.viewFlip),
+      this.homePosition[1], this.homePosition[2], this.homePosition[3], this.homePosition[4],
+      padding.left, padding.top, padding.right, padding.bottom,
+    ];
     if (state.every((value, index) => value === this.lastViewportState[index])) return;
     this.lastViewportState = state;
     const event: ViewportChangeEvent = {
-      viewport: { ...this.getViewport() }, center: this.getViewportCenter(), scaleFactor, rotation: this.viewRotation,
+      viewport: { ...this.getViewport() },
+      center: this.getViewportCenter(),
+      scaleFactor,
+      rotation: this.viewRotation,
+      flip: this.viewFlip,
     };
     for (const listener of this.viewportSubscribers) listener(event);
   }
@@ -763,7 +895,15 @@ export class Runtime {
     transition?: NonNullable<Parameters<TransitionManager['goToRegion']>[1]>['transition'];
   } = {}) {
     const target = this.getHomeTarget({ position: DnaFactory.projection(box), paddingPx: options.padding ?? 0 });
-    this.transitionManager.goToRegion(target, { transition: options.transition });
+    if (options.transition?.duration === 0) {
+      this.transitionManager.stopTransition();
+      this.setViewport(target);
+      this.updateControllerPosition();
+      return;
+    }
+    // The target already includes the requested fit padding. A generic bounds
+    // correction at completion would remove that padding and visibly jump.
+    this.transitionManager.goToRegion(target, { transition: options.transition, constrain: false });
   }
 
   /**
@@ -862,6 +1002,16 @@ export class Runtime {
     const padding = options.padding;
     const visRatio = this.options.visibilityRatio;
     const hiddenRatio = Math.abs(1 - visRatio);
+    const homePadding = this.normalizePadding(this.homePaddingPx);
+    const targetWidth = target[3] - target[1];
+    const targetHeight = target[4] - target[2];
+    const targetScale = this.homePaddingPx
+      ? this.renderer.getScale(targetWidth, targetHeight) || this._lastGoodScale || 1
+      : 1;
+    const paddingLeft = homePadding.left / targetScale;
+    const paddingRight = homePadding.right / targetScale;
+    const paddingTop = homePadding.top / targetScale;
+    const paddingBottom = homePadding.bottom / targetScale;
 
     if (this.viewRotation) {
       const zone = this.world.getActiveZone();
@@ -882,6 +1032,10 @@ export class Runtime {
         bounds.minX -= extraX; bounds.maxX += extraX;
         bounds.minY -= extraY; bounds.maxY += extraY;
       }
+      bounds.minX -= paddingLeft;
+      bounds.maxX += paddingRight;
+      bounds.minY -= paddingTop;
+      bounds.maxY += paddingBottom;
       return bounds;
     }
 
@@ -893,6 +1047,10 @@ export class Runtime {
         zone.recalculateBounds();
         const zoneBounds = getZoneConstrainedBounds(target, zone.points, padding);
         if (zoneBounds) {
+          zoneBounds.minX -= paddingLeft;
+          zoneBounds.maxX += paddingRight;
+          zoneBounds.minY -= paddingTop;
+          zoneBounds.maxY += paddingBottom;
           return zoneBounds;
         }
       }
@@ -936,10 +1094,10 @@ export class Runtime {
     // const minY = addConstraintPaddingY ? yA : yB;
     // const maxY = addConstraintPaddingY ? yC : yD;
 
-    const maxX = Math.round(Math.max(xB, xD));
-    const minX = Math.round(Math.min(xB, xD));
-    const maxY = Math.round(Math.max(yB, yD));
-    const minY = Math.round(Math.min(yB, yD));
+    const maxX = Math.round(Math.max(xB, xD) + paddingRight);
+    const minX = Math.round(Math.min(xB, xD) - paddingLeft);
+    const maxY = Math.round(Math.max(yB, yD) + paddingBottom);
+    const minY = Math.round(Math.min(yB, yD) - paddingTop);
 
     return { minX, maxX, minY, maxY } as const;
   }
@@ -977,14 +1135,18 @@ export class Runtime {
     const widthScale = this.world.width / displayWidth;
     const heightScale = this.world.height / displayHeight;
 
-    const home = this.viewRotation ? this.getHomeTarget() : undefined;
+    // An overlay reduces the available canvas. Using the full canvas as the
+    // minimum would make a zoom-out gesture enlarge a correctly fitted image.
+    const padded = this.homePaddingPx && !this.world.hasActiveZone() && !this.manualHomePosition;
+    const empty = this.world.width <= 0 || this.world.height <= 0;
+    const home = this.viewRotation || padded || empty ? this.getHomeTarget() : undefined;
     const minScale = home ? this.renderer.getScale(home.width, home.height) * this.options.maxUnderZoom :
       widthScale > heightScale
         ? (displayWidth * this.options.maxUnderZoom) / this.world.width
         : (displayHeight * this.options.maxUnderZoom) / this.world.height;
 
     const sWidth = this.getRendererScreenPosition()?.width;
-    const ratio = sWidth ? sWidth / this.world.width : 1;
+    const ratio = sWidth && !empty ? sWidth / this.world.width : 1;
     let nativeScale = 1;
     const visit = (object: WorldObject, viewport: Strand, parentScale: number) => {
       if (!(object instanceof WorldObject)) return;
@@ -1016,6 +1178,7 @@ export class Runtime {
       scaleFactor,
       minScale,
       maxScale,
+      paddedHome: padded && this.options.maxUnderZoom === 1 ? home : undefined,
     };
   }
 
@@ -1033,7 +1196,11 @@ export class Runtime {
   ) {
     let isConstrained = false;
     const constrained = ref ? target : dna(target);
-    const { scaleFactor, minScale, maxScale } = this.getZoomConstraintState(constrained);
+    const { scaleFactor, minScale, maxScale, paddedHome } = this.getZoomConstraintState(constrained);
+    if (paddedHome && scaleFactor < minScale - 0.000001) {
+      this.copyStrandValues(constrained, DnaFactory.projection(paddedHome));
+      return [true, constrained] as const;
+    }
     const clampedScale = Math.max(minScale, Math.min(maxScale, scaleFactor));
 
     if (Math.abs(clampedScale - scaleFactor) > 0.000001) {
@@ -1073,13 +1240,14 @@ export class Runtime {
     }
   ) {
     const source = _fromPos || this.target;
-    const { scaleFactor, minScale, maxScale } = this.getZoomConstraintState(source);
+    const { scaleFactor, minScale, maxScale, paddedHome } = this.getZoomConstraintState(source);
 
     const realFactor = 1 / factor;
     const proposedScale = scaleFactor * realFactor;
     const isZoomingOut = realFactor < 1;
 
     if (isZoomingOut) {
+      if (paddedHome && proposedScale <= minScale) return DnaFactory.projection(paddedHome);
       if (proposedScale < minScale) {
         factor = scaleFactor / minScale;
       }
@@ -1243,11 +1411,14 @@ export class Runtime {
   syncTo(runtime: Runtime) {
     const oldTarget = this.target;
     this.target = runtime.target;
-    this.pendingUpdate = true;
-
-    // Return an unsubscribe.
+    const unsubscribe = runtime.addViewportChangeListener(this.invalidate);
+    this.syncDisposers.add(unsubscribe);
+    this.invalidate();
     return () => {
+      if (!this.syncDisposers.delete(unsubscribe)) return;
+      unsubscribe();
       this.target = oldTarget;
+      this.invalidate();
     };
   }
 
@@ -1257,17 +1428,25 @@ export class Runtime {
    * Stops the internal clock, where no more updates will occur. Returns a function to restart it.
    */
   stop(): () => void {
-    if (typeof this.stopId !== 'undefined') {
-      window.cancelAnimationFrame(this.stopId);
-      this.stopId = undefined;
-    }
-
+    this.stopped = true;
+    this.cancelFrame();
     return () => {
-      this.render(performance.now());
+      if (this.disposed || !this.stopped) return;
+      this.stopped = false;
+      this.lastTime = performance.now();
+      this._pendingUpdate = true;
+      this.render(this.lastTime);
     };
   }
 
+  private cancelFrame() {
+    if (this.stopId === undefined) return;
+    window.cancelAnimationFrame(this.stopId);
+    this.stopId = undefined;
+  }
+
   reset() {
+    this.scheduledUpdates = new Set();
     this.renderer.reset();
     this.resetReadyState('runtime-reset');
   }
@@ -1285,24 +1464,40 @@ export class Runtime {
     return () => { this.comparisonSubscribers.delete(listener); };
   }
 
+  /** Release a viewer extension on disposal or explicitly via the returned function. */
+  onDispose(fn:()=>void){
+    const release=()=>{if(this.syncDisposers.delete(release))fn()};
+    if(this.disposed)fn();else this.syncDisposers.add(release);
+    return release;
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.transitionManager.stopTransition();
     this.comparison?.destroy();
     this.comparisonSubscribers.clear();
     this.stopControllers();
     this.stop();
-    this.reset();
-    this.unsubscribeWorld();
+    this.renderer.setInvalidate?.(undefined);
+    this.scheduledUpdates.clear();
+    if (this.renderer.dispose) this.renderer.dispose();
+    else this.renderer.reset();
+    this.unsubscribeWorld?.();
+    this.unsubscribeWorldWakeup?.();
+    this.continuousHooks.clear();
     for (const hooks of Object.values(this.hooks)) hooks.length = 0;
     this.debugSubscribers.clear();
     this.viewportSubscribers.clear();
+    for (const dispose of this.syncDisposers) dispose();
+    this.syncDisposers.clear();
   }
 
   /** Pause rendering and image requests while retaining the current view. */
   setIdle(idle: boolean) {
     if (this.idle === idle) return;
     this.idle = idle;
+    if (idle && this.options.frameMode === 'demand') this.cancelFrame();
     this.renderer.setIdle?.(idle);
     this.lastTime = performance.now();
     this.updateNextFrame();
@@ -1433,65 +1628,74 @@ export class Runtime {
   }
 
   hook<Name extends keyof RuntimeHooks, Arg = UnwrapHookArg<Name>>(name: keyof RuntimeHooks, arg: Arg) {
-    const len = this.hooks[name].length;
-    if (len !== 0) {
-      for (let x = 0; x < len; x++) {
-        this.hooks[name][x](arg as any);
-      }
-    }
+    const hooks = this.hooks[name];
+    for (let i = 0, length = hooks.length; i < length && !this.disposed; i++) hooks[i](arg as any);
   }
 
-  registerHook<Name extends keyof RuntimeHooks, Hook = UnwrapHook<Name>>(name: Name, hook: Hook) {
-    this.hooks[name].push(hook as any);
+  registerHook<Name extends keyof RuntimeHooks, Hook = UnwrapHook<RuntimeHooks[Name]>>(
+    name: Name,
+    hook: Hook,
+    { continuous = name === 'useFrame' }: { continuous?: boolean } = {}
+  ) {
+    let active = true;
+    const callback = (arg: unknown) => {
+      if (active) (hook as (arg: unknown) => void)(arg);
+    };
+    this.hooks[name].push(callback);
+    if (continuous) this.continuousHooks.add(callback);
+    this.invalidate();
     return () => {
-      this.hooks[name] = (this.hooks[name] as any[]).filter((e) => e !== (hook as any));
+      if (!active) return;
+      active = false;
+      this.continuousHooks.delete(callback);
+      this.hooks[name] = (this.hooks[name] as any[]).filter((entry) => entry !== callback);
     };
   }
 
-  /**
-   * Render
-   *
-   * The hottest path in the runtime, called every 16.7ms, if possible in the future be double-timed on 120hz monitors.
-   *
-   * @   param t
-   */
   render = (t: number) => {
-    if (this.idle) {
+    if (this.disposed || this.rendering) return;
+    const elapsed = Math.max(0, t - this.lastTime);
+    this.rendering = true;
+    try {
+      if (this.idle) {
+        this.lastTime = t;
+        return;
+      }
+      if (this.isCommitting || (this.fpsLimit && elapsed < 1000 / this.fpsLimit)) return;
+
       this.lastTime = t;
-      this.stopId = window.requestAnimationFrame(this.render);
-      return;
+      const waking = this.sleeping;
+      this.sleeping = false;
+      this.renderFrame(t, waking ? 0 : elapsed, elapsed, waking);
+    } finally {
+      this.rendering = false;
+      if (!this.disposed && !this.stopped && (this.isCommitting || this.needsFrame())) this.scheduleFrame();
+      this.sleeping = this.options.frameMode === 'demand' && this.stopId === undefined;
     }
-    const delta = t - this.lastTime;
+  };
 
-    if (this.isCommitting || (this.fpsLimit && delta < 1000 / this.fpsLimit)) {
-      this.stopId = window.requestAnimationFrame(this.render);
-      return;
-    }
-
-    this.lastTime = t;
-    // First flush
+  private renderFrame(t: number, delta: number, elapsed: number, waking: boolean) {
     this.world.flushSubscriptions();
-    // Set up our loop.
-    this.stopId = window.requestAnimationFrame(this.render);
-
     // Called every frame.
     this.hook('useFrame', delta);
 
     let pendingUpdate = this.pendingUpdate;
     const rendererPendingUpdate = this.renderer.pendingUpdate();
     const worldPendingUpdate = this.world.hasPendingAnimation();
+    const worldNeedsFinalFrame = this.worldWasAnimating && !worldPendingUpdate;
+    this.worldWasAnimating = worldPendingUpdate;
     const debugEnabled = this.hasDebugSubscribers();
 
     if (this.transitionManager.hasPending()) {
-      this.transitionManager.runTransition(this.target, delta);
+      // Only exclude time spent asleep. A wheel event delivered by flushSubscriptions
+      // can restart zoom on every active frame, after its rAF timestamp.
+      this.transitionManager.runTransition(this.target, elapsed, waking ? t : undefined);
 
-      this.pendingUpdate = true;
       pendingUpdate = true;
       this.updateControllerPosition();
     }
 
-    if (worldPendingUpdate) {
-      this.pendingUpdate = true;
+    if (worldPendingUpdate || worldNeedsFinalFrame) {
       pendingUpdate = true;
     }
 
@@ -1532,6 +1736,7 @@ export class Runtime {
       });
     }
 
+    this.pendingUpdate = false;
     this.hook('useBeforeFrame', delta);
     // Before everything kicks off, add a hook.
     this.hookOptions.viewRotation = this.viewRotation;
@@ -1567,6 +1772,9 @@ export class Runtime {
 
       
 
+      if (points[p][3]?.composition && !this.renderer.supportsCompositionContext) {
+        throw new Error('AtlasContainer composition requires a renderer with composition support');
+      }
       this.renderer.prepareLayer(
         paint,
         paint.__parent && transformation
@@ -1632,16 +1840,13 @@ export class Runtime {
     }
     // A final hook after the entire frame is complete.
     this.renderer.afterFrame(this.world, delta, this.target, this.hookOptions);
-    // Mark this frame as consumed before running after-frame hooks so hooks can request the next frame.
-    this.pendingUpdate = false;
-    this.notifyViewportChange();
-    this.hook('useAfterFrame', delta);
-    // Finally at the end, we set up the frame we just rendered.
     this.lastTarget[0] = this.target[0];
     this.lastTarget[1] = this.target[1];
     this.lastTarget[2] = this.target[2];
     this.lastTarget[3] = this.target[3];
     this.lastTarget[4] = this.target[4];
+    this.notifyViewportChange();
+    this.hook('useAfterFrame', delta);
     // We've just finished our first render.
     this.firstRender = false;
     this.logNextRender = false;
@@ -1670,23 +1875,33 @@ export class Runtime {
     // Flush world subscriptions.
     this.world.flushSubscriptions();
     const updates = this.world.getScheduledUpdates(this.getVisibleWorldBounds(), scaleFactor);
-    const len = updates.length;
-    if (len > 0) {
-      for (let i = 0; i < len; i++) {
-        const update = updates[len - i - 1]();
-        if (update) {
-          update.then(() => {
-            this.pendingUpdate = true;
+    for (let i = updates.length - 1; i >= 0; i--) {
+      const update = updates[i];
+      // An update may be offered again while its asynchronous work is in flight.
+      const scheduled = this.scheduledUpdates;
+      if (scheduled.has(update)) continue;
+      try {
+        const completion = update();
+        if (completion) {
+          scheduled.add(update);
+          completion.then(() => {
+            scheduled.delete(update);
+            if (this.scheduledUpdates === scheduled) this.invalidate();
+          }, (error) => {
+            scheduled.delete(update);
+            if (this.scheduledUpdates === scheduled && !this.disposed) this.options.onScheduledUpdateError?.(error);
           });
         } else {
-          this.pendingUpdate = true;
+          this.invalidate();
         }
+      } catch (error) {
+        this.options.onScheduledUpdateError?.(error);
       }
     }
-  };
+  }
 
   updateNextFrame() {
-    this.pendingUpdate = true;
+    this.invalidate();
   }
 
   addDebugSubscriber(callback: (event: RuntimeDebugEvent) => void) {

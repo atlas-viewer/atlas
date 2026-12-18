@@ -5,24 +5,15 @@ import { validateResourceMask, type WarpMeshOptions } from '../../maps/warped/me
 import type { WarpControlPoint, WarpTransformationType, WarpTransformer } from '../../maps/warped/types';
 import type { WarpAdapterController } from '../../maps/warped/adapter';
 import type { CompositeResourceProps } from '../../../spacial-content/composite-resource';
-import { TiledImage } from '../../../spacial-content/tiled-image';
-import { WarpedImage, type WarpedImageTile } from '../../../spacial-content/warped-image';
+import { buildServiceLevels, type Level, type MapWarpedImageService } from '../../maps/warped/service-levels';
+import { WarpedImage } from '../../../spacial-content/warped-image';
 import { registerAtlasElement } from '../reconciler';
 
 registerAtlasElement('warpedImage', (props) => new WarpedImage(props));
 registerAtlasElement('warped-image', (props) => new WarpedImage(props));
 import { useMapProjectionContext } from '../hooks/use-map-projection';
 
-export type MapWarpedImageService = {
-  /** Image service id (without `/info.json`). */
-  id: string;
-  width: number;
-  height: number;
-  tiles?: Array<{ width: number; height?: number; scaleFactors: number[] }>;
-  /** IIIF Image API 3 services use `w,h` sizes in tile requests. */
-  version3?: boolean;
-  format?: string;
-};
+export type { MapWarpedImageService } from '../../maps/warped/service-levels';
 
 export type MapWarpedImageProps = {
   /** Single clipping polygon in full-resolution image pixels; concave and closed rings are supported. */
@@ -56,69 +47,6 @@ export type MapWarpedImageProps = {
   /** Called when source dimensions, mesh options or the transformation are invalid. */
   onError?: (error: Error) => void;
 };
-
-type Level = {
-  key: string;
-  scaleFactor: number;
-  tiles: WarpedImageTile[];
-};
-
-function buildServiceLevels(service: MapWarpedImageService): Level[] {
-  const levels: Level[] = [];
-  const tiles = service.tiles || [];
-  const tileCount = tiles.reduce(
-    (sum, tile) =>
-      sum +
-      (tile.scaleFactors || []).reduce(
-        (n, scale) =>
-          n +
-          Math.ceil(service.width / (tile.width * scale)) *
-            Math.ceil(service.height / ((tile.height ?? tile.width) * scale)),
-        0
-      ),
-    0
-  );
-  if (!Number.isFinite(tileCount) || tileCount > 30000)
-    throw new Error('Warped image services support at most 30,000 tile meshes');
-  for (const tile of tiles) {
-    for (const scaleFactor of tile.scaleFactors || []) {
-      const tiled = TiledImage.fromTile(
-        service.id,
-        { width: service.width, height: service.height },
-        tile,
-        scaleFactor,
-        undefined,
-        service.format,
-        undefined,
-        service.version3
-      );
-      const count = tiled.columns * tiled.rows;
-      const levelTiles: WarpedImageTile[] = [];
-      for (let i = 0; i < count; i++) {
-        // Large TiledImages allocate only visible windows; descriptors must not read their buffers.
-        const x1 = (i % tiled.columns) * tiled.tileWidth * scaleFactor;
-        const y1 = Math.floor(i / tiled.columns) * tiled.tileHeight * scaleFactor;
-        const x2 = Math.min(service.width, x1 + tiled.tileWidth * scaleFactor);
-        const y2 = Math.min(service.height, y1 + tiled.tileHeight * scaleFactor);
-        levelTiles.push({
-          x1,
-          y1,
-          x2,
-          y2,
-          pixelWidth: Math.ceil((x2 - x1) / scaleFactor),
-          pixelHeight: Math.ceil((y2 - y1) / scaleFactor),
-          url: tiled.getImageUrl(i),
-        });
-      }
-      levels.push({
-        key: `${tile.width}x${tile.height || tile.width}-${scaleFactor}`,
-        scaleFactor,
-        tiles: levelTiles,
-      });
-    }
-  }
-  return levels;
-}
 
 /**
  * Draws an image georeferenced onto the enclosing `MapObject`, warping it with the given control

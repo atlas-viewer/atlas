@@ -1,4 +1,9 @@
-import './modules/react-reconciler/register-extended';
+import { registerExtendedAtlasElements } from './modules/react-reconciler/register-extended';
+import { registerDefaultPresets } from './modules/react-reconciler/presets';
+
+// Keep these calls in the package entry. Bundlers can prune side-effect-only imports of shared chunks.
+registerExtendedAtlasElements();
+registerDefaultPresets();
 export * from './modules/comparison';
 export * from './atlas';
 export * from './events';
@@ -12,7 +17,6 @@ export * from './modules/maps';
 export * from './modules/navigator-renderer/navigator-geometry';
 export * from './modules/navigator-renderer/home-navigator-renderer';
 export * from './modules/overlay-renderer/overlay-renderer';
-export * from './modules/pdf-scroll-zone-controller/pdf-scroll-zone-controller';
 export * from './modules/popmotion-controller/popmotion-controller';
 export * from './modules/react-reconciler';
 export * from './modules/react-reconciler/components/DevTools';
@@ -32,3 +36,8 @@ export * from './world';
 export * from './world-objects/index';
 
 export * from './modules/iiif/image-resource';
+
+export { ImageResourceStore, type ImageResourceStoreOptions } from './modules/shared/image-resource-store';
+
+export * from './popup';
+export type { RendererChoice, RendererStatus } from './diagnostics';

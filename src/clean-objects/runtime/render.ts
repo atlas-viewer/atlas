@@ -61,7 +61,7 @@ export function getDefaultRenderState(object: PaintableObject, viewport: Project
     object: object,
     firstRender: true,
     scaleFactor: 1,
-    lastTarget: target,
+    lastTarget: target.slice() as Strand,
     lastTime: 0,
     ready: false,
     pendingUpdate: false,

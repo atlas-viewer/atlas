@@ -1,4 +1,5 @@
 import { dna } from '../utility/precise-dna';
+import type { Projection } from '../types';
 import {
   buildWarpMesh,
   meshUnitsPerImagePixel,
@@ -31,6 +32,59 @@ export type WarpedImageProps = {
   resolution?: number;
   format?: string;
 };
+
+function containsMaskPoint(mask: Float32Array, x: number, y: number): boolean {
+  // Match the even-odd fill rule used for masks in the canvas renderer.
+  let inside = false;
+  for (let i = 0, j = mask.length - 2; i < mask.length; j = i, i += 2) {
+    const x1 = mask[j];
+    const y1 = mask[j + 1];
+    const x2 = mask[i];
+    const y2 = mask[i + 1];
+    const cross = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1);
+    const tolerance = 1e-8;
+    if (
+      Math.abs(cross) <= tolerance * Math.hypot(x2 - x1, y2 - y1) &&
+      x >= Math.min(x1, x2) - tolerance &&
+      x <= Math.max(x1, x2) + tolerance &&
+      y >= Math.min(y1, y2) - tolerance &&
+      y <= Math.max(y1, y2) + tolerance
+    ) {
+      return true;
+    }
+    if (y1 > y !== y2 > y && x < x1 + ((y - y1) * (x2 - x1)) / (y2 - y1)) inside = !inside;
+  }
+  return inside;
+}
+
+function containsTilePoint(tile: WarpMeshTile, x: number, y: number): boolean {
+  if (tile.destinationMask && !containsMaskPoint(tile.destinationMask, x, y)) return false;
+  const { dst, src, indices, resourceMask } = tile;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i] * 2;
+    const b = indices[i + 1] * 2;
+    const c = indices[i + 2] * 2;
+    const abX = dst[b] - dst[a];
+    const abY = dst[b + 1] - dst[a + 1];
+    const acX = dst[c] - dst[a];
+    const acY = dst[c + 1] - dst[a + 1];
+    const det = abX * acY - abY * acX;
+    if (!det) continue;
+
+    const ax = x - dst[a];
+    const ay = y - dst[a + 1];
+    const u = (ax * acY - ay * acX) / det;
+    const v = (abX * ay - abY * ax) / det;
+    if (u < -1e-8 || v < -1e-8 || u + v > 1 + 1e-8) continue;
+    if (!resourceMask) return true;
+
+    // Map the hit back into the same source triangle before checking the texture-space mask.
+    const sourceX = src[a] + u * (src[b] - src[a]) + v * (src[c] - src[a]);
+    const sourceY = src[a + 1] + u * (src[b + 1] - src[a + 1]) + v * (src[c + 1] - src[a + 1]);
+    if (containsMaskPoint(resourceMask, sourceX, sourceY)) return true;
+  }
+  return false;
+}
 
 /**
  * An image (single or tiled) drawn through a georeferencing transformation, rather than as
@@ -118,6 +172,52 @@ export class WarpedImage extends TiledImage {
     return this.mesh[index];
   }
 
+  private cachedBounds?: { points: TiledImage['points']; revision: number; rect?: Projection };
+
+  /** Conservative bounds of visible tiles in the image's containing frame. */
+  getWarpBounds(): Projection | undefined {
+    const points = this.crop ?? this.points;
+    const cached = this.cachedBounds;
+    if (cached && cached.points === points && cached.revision === this.__revision) return cached.rect;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (let i = 0; i < points.length; i += 5) {
+      if (!points[i] || points[i + 1] >= points[i + 3] || points[i + 2] >= points[i + 4]) continue;
+      left = Math.min(left, points[i + 1]);
+      top = Math.min(top, points[i + 2]);
+      right = Math.max(right, points[i + 3]);
+      bottom = Math.max(bottom, points[i + 4]);
+    }
+    const rect =
+      left < right && top < bottom
+        ? Object.freeze({ x: left, y: top, width: right - left, height: bottom - top })
+        : undefined;
+    this.cachedBounds = { points, revision: this.__revision, rect };
+    return rect;
+  }
+
+  /** Hit-test the mesh in its containing frame, including the source resource mask. */
+  containsWarpPoint(x: number, y: number): boolean {
+    if (this.style.opacity <= 0) return false;
+    const points = this.crop ?? this.points;
+    for (let index = 0; index < this.mesh.length; index++) {
+      const i = index * 5;
+      const width = points[i + 3] - points[i + 1];
+      const height = points[i + 4] - points[i + 2];
+      const dx = x - points[i + 1];
+      const dy = y - points[i + 2];
+      if (!points[i] || width <= 0 || height <= 0 || dx < 0 || dy < 0 || dx > width || dy > height) continue;
+
+      const tile = this.mesh[index];
+      const localX = dx * ((tile.bounds.x2 - tile.bounds.x1) / width);
+      const localY = dy * ((tile.bounds.y2 - tile.bounds.y1) / height);
+      if (containsTilePoint(tile, localX, localY)) return true;
+    }
+    return false;
+  }
+
   /**
    * Re-fit the mesh in place, e.g. after control points changed. Tile images stay loaded.
    */
@@ -128,22 +228,26 @@ export class WarpedImage extends TiledImage {
     resolution?: number;
     resourceMask?: WarpedImageProps['resourceMask'];
   }) {
-    if ('resourceMask' in config) this.resourceMask = config.resourceMask;
-    if ('resolution' in config) this.meshResolution = config.resolution;
-    this.meshType = config.transformationType ?? this.meshType;
-    this.currentTransformer = config.transformer;
-    this.currentProjection = config.lngLatToWorld;
-
-    this.mesh = buildWarpMesh({
-      resourceMask: this.resourceMask,
+    const resourceMask = 'resourceMask' in config ? config.resourceMask : this.resourceMask;
+    const resolution = 'resolution' in config ? config.resolution : this.meshResolution;
+    const type = config.transformationType ?? this.meshType;
+    const mesh = buildWarpMesh({
+      resourceMask,
       tiles: this.sourceTiles,
       imageWidth: this.imageWidth,
       imageHeight: this.imageHeight,
       transformer: config.transformer,
       lngLatToWorld: config.lngLatToWorld,
-      type: this.meshType,
-      resolution: this.meshResolution,
+      type,
+      resolution,
     });
+
+    this.resourceMask = resourceMask;
+    this.meshResolution = resolution;
+    this.meshType = type;
+    this.currentTransformer = config.transformer;
+    this.currentProjection = config.lngLatToWorld;
+    this.mesh = mesh;
 
     this.mesh.forEach((tile, index) => {
       const n = index * 5;
@@ -160,6 +264,17 @@ export class WarpedImage extends TiledImage {
     this.display.height = this.imageHeight / this.levelScale;
     this.__parent?.sortByScales();
     this.__revision++;
+    const owner = this.__owner.value;
+    if (owner?.isContainer && 'invalidateGeometry' in owner && typeof owner.invalidateGeometry === 'function') {
+      owner.invalidateGeometry();
+    } else owner?.invalidatePaint();
+  }
+
+  update({opacity}:{opacity:number}) {
+    if(!Number.isFinite(opacity))throw new RangeError('Opacity must be finite');
+    this.style.opacity=Math.max(0,Math.min(1,opacity));
+    this.__revision++;
+    this.__owner.value?.invalidatePaint();
   }
 
   applyProps(props: any) {
