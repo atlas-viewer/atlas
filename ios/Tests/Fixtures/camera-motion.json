@@ -1,0 +1,10 @@
+{
+  "scene": { "width": 1600, "height": 1200 },
+  "viewer": { "width": 400, "height": 300 },
+  "start": { "x": 700, "y": 500, "width": 200, "height": 150 },
+  "homeSampleMilliseconds": 125,
+  "homeSampleScale": 0.396,
+  "homeSampleTolerance": 0.001,
+  "homeDurationMilliseconds": 1000,
+  "homeScale": 0.25
+}
