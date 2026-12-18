@@ -42,7 +42,14 @@ export const useControlledAnnotationList = (
     setSelectedAnnotation(undefined);
   }, []);
 
+  const removeSelectedAnnotation = useCallback(() => {
+    if (selectedAnnotation === undefined) return;
+    setAnnotations((items) => items.filter((item) => item.id !== selectedAnnotation));
+    onDeselect();
+  }, [selectedAnnotation, onDeselect]);
+
   return {
+    removeSelectedAnnotation,
     isEditing,
     onDeselect,
     selectedAnnotation,

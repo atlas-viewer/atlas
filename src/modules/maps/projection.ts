@@ -204,9 +204,9 @@ export function fitMapBoundsToRect(config: {
   preserveAspectRatio?: boolean;
 }): WorldRect {
   const { bounds, width, height } = config;
-  if (config.preserveAspectRatio === false) {
-    return { x: 0, y: 0, width, height };
-  }
+  validateMapBounds(bounds);
+  assertPositiveNumber(width, 'Map world width');
+  assertPositiveNumber(height, 'Map world height');
 
   const mercatorWidth = longitudeToMercatorX(bounds.east) - longitudeToMercatorX(bounds.west);
   const mercatorHeight = latitudeToMercatorY(bounds.south) - latitudeToMercatorY(bounds.north);
@@ -214,6 +214,9 @@ export function fitMapBoundsToRect(config: {
   const frameAspect = width / height;
 
   if (!Number.isFinite(mapAspect) || mapAspect <= 0) {
+    throw new Error('Map bounds produce an invalid mercator span');
+  }
+  if (config.preserveAspectRatio === false) {
     return { x: 0, y: 0, width, height };
   }
 

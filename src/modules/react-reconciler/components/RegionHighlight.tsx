@@ -1,3 +1,4 @@
+import { useMode } from '../hooks/use-mode';
 import React, { ReactNode, useCallback } from 'react';
 import { ResizeWorldItem } from './ResizeWorldItem';
 import { BoxStyle } from '../../../objects/box';
@@ -35,6 +36,8 @@ export function RegionHighlight({
   rotation,
   style = { backgroundColor: 'rgba(0,0,0,.5)' },
 }: RegionHighlightProps) {
+  // During editing the draggable portal owns the complete moving outline.
+  const editing = useMode() === 'sketch' && isEditing;
   const saveCallback = useCallback(
     (bounds: any) => {
       onSave({ id: region.id, x: region.x, y: region.y, height: region.height, width: region.width, ...bounds });
@@ -54,19 +57,21 @@ export function RegionHighlight({
       maintainAspectRatio={maintainAspectRatio}
       disableCardinalControls={disableCardinalControls}
     >
-      <box
-        interactive={interactive}
-        onContextMenu={(e) => {
-          e.preventDefault();
-        }}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onClick(region);
-        }}
-        target={{ x: 0, y: 0, width: region.width, height: region.height }}
-        style={style}
-      />
+      {!editing && (
+        <box
+          interactive={interactive}
+          onContextMenu={(e) => {
+            e.preventDefault();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onClick(region);
+          }}
+          target={{ x: 0, y: 0, width: region.width, height: region.height }}
+          style={style}
+        />
+      )}
     </ResizeWorldItem>
   );
 }

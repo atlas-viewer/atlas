@@ -1034,7 +1034,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           // Use getHomeTarget to calculate the padded home position
           const paddingPx = data?.paddingPx;
           const homeTarget = runtime.getHomeTarget({ paddingPx });
-          runtime.transitionManager.goToRegion(homeTarget, { transition });
+          runtime.transitionManager.goToRegion(homeTarget, { transition, constrain: false });
         }
         if (type === 'goto-region' && data) {
           stopPanMomentum();
@@ -1047,6 +1047,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             });
             runtime.transitionManager.goToRegion(targetRegion, {
               transition,
+              constrain: false,
             });
           } else {
             runtime.transitionManager.goToRegion(data, { transition });
@@ -1065,9 +1066,12 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
         if ((holdToHomePending || holdToHomeConsumed) && runtime.mode !== 'explore') {
           resetHoldToHomeState();
         }
-        if (!momentum.active) {
+        if (!momentum.active) return;
+        if (!runtime.panMomentumActive) {
+          stopPanMomentum();
           return;
         }
+        if (delta <= 0) return;
         const decay = Math.exp(-delta / Math.max(1, panTimeConstant));
         const width = runtime.target[3] - runtime.target[1];
         const height = runtime.target[4] - runtime.target[2];
@@ -1121,7 +1125,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
 
         applyPanTransition(nextTarget);
         runtime.updateNextFrame();
-      });
+      }, { continuous: false });
 
       const removeRotationCatchupHook = runtime.registerHook('useBeforeFrame', (delta: number) => {
         const gesture = rotationGesture;

@@ -1,5 +1,4 @@
 import React, { version } from 'react';
-import type { OpaqueHandle } from 'react-reconciler';
 import Reconciler_ from 'react-reconciler';
 import type { AtlasObjectModel } from '../../aom';
 import { supportedEventAttributes, supportedEventMap } from '../../events';
@@ -14,9 +13,12 @@ import { ImageTexture } from '../../spacial-content/image-texture';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
 import { World } from '../../world';
+import { AtlasContainer } from '../../world-objects/container';
 import { WorldObject } from '../../world-objects/world-object';
 import { Zone } from '../../world-objects/zone';
 import { now } from './utility/now';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 interface ComparisonHostLike {
   readonly __isComparisonHost: true;
@@ -38,11 +40,11 @@ export function registerAtlasElement(type: string, factory: AtlasElementFactory)
   customElementFactories.set(type, factory);
 }
 
-const Reconciler =
+const Reconciler: typeof Reconciler_ | null =
   typeof Reconciler_ === 'function'
     ? Reconciler_
     : typeof (Reconciler_ as any)?.default === 'function'
-    ? (Reconciler_ as any).default
+    ? (Reconciler_ as { default: typeof Reconciler_ }).default
     : null;
 
 // From react-reconciler/constants;
@@ -188,11 +190,20 @@ function removeChild(parent: AtlasObjectModel<any, any>, child: any) {
   }
   if (parent && parent.removeChild && child) {
     parent.removeChild(child);
+    // Container removal also supports imperative reparenting. React has deleted this subtree.
+    if (parent instanceof AtlasContainer) child.dispose?.();
   }
 }
 
 function removeChildFromContainer(parent: Runtime, child: any) {
-  if (child instanceof World) parent.comparison?.destroy();
+  if (child instanceof World) {
+    parent.comparison?.destroy();
+    for (const zone of [...child.zones]) child.removeZone(zone);
+    for (const object of child.getObjects()) {
+      if (object) child.removeChild(object);
+    }
+    return;
+  }
   if (isComparisonHost(child)) { child.unmount(); return; }
   if (child instanceof ZoneHostInstance) {
     child.unmount();
@@ -248,7 +259,9 @@ export function applyProps(instance: any, oldProps: any, newProps: any) {
         if (oldProps[ev]) {
           instance.removeEventListener(event as any, oldProps[ev]);
         }
-        instance.addEventListener(event as any, newProps[ev]);
+        if (newProps[ev]) {
+          instance.addEventListener(event as any, newProps[ev]);
+        }
       }
     }
   }
@@ -274,6 +287,13 @@ export function activateEvents(world: World, props: any) {
 
 const roots = new Map<any, any>();
 const emptyObject = {};
+
+function getOwningWorld(instance: BaseObject<any, any>): World | undefined {
+  if (instance instanceof World) return instance;
+  let owner = instance instanceof WorldObject ? instance : instance.__owner.value;
+  while (owner?.__owner.value) owner = owner.__owner.value;
+  return owner?.__world;
+}
 
 function createInstance(
   type: string,
@@ -318,6 +338,9 @@ function createInstance(
     case 'world-object':
       instance = new WorldObject();
       break;
+    case 'container':
+      instance = new AtlasContainer();
+      break;
     case 'zone':
       instance = new ZoneHostInstance(world);
       break;
@@ -335,7 +358,7 @@ function createInstance(
         id: props.id,
         width: props.width,
         height: props.height,
-        images: [],
+        images: props.images ?? [],
         renderOptions: props.renderOptions,
       });
       break;
@@ -405,9 +428,7 @@ const reconciler = Reconciler
       unknown, // TimeoutHandle,
       unknown // NoTimeout
     >({
-      // @ts-expect-error
       unstable_now: now,
-      // @ts-expect-error
       now,
       createInstance,
       removeChild,
@@ -434,18 +455,25 @@ const reconciler = Reconciler
         activateEvents(runtime.world, newProps);
         return newProps;
       },
-      commitUpdate(instance: any, type_: any, prevProps_: any, updatePayload_: any, internalHandle: OpaqueHandle) {
-        let type = type_,
-          updatePayload = updatePayload_;
-        const prevProps = prevProps_;
-        if (typeof updatePayload === 'string') {
-          // react <= 18
-          type = updatePayload_;
-          updatePayload = prevProps_;
-        }
+      commitUpdate(
+        instance: any,
+        payloadOrType: any,
+        typeOrPreviousProps: any,
+        previousOrNextProps: any,
+        nextProps?: any
+      ) {
+        const isReact19 = typeof payloadOrType === 'string';
+        const previousProps = isReact19 ? typeOrPreviousProps : previousOrNextProps;
+        const props = isReact19 ? previousOrNextProps : nextProps;
+        if (!instance || !props) return;
+        const world = instance instanceof BaseObject ? getOwningWorld(instance) : undefined;
+        if (world) activateEvents(world, props);
 
-        if (instance.applyProps && updatePayload) {
-          applyProps(instance, prevProps, updatePayload);
+        const owner = instance.__owner?.value;
+        if (owner instanceof AtlasContainer && !(instance instanceof AtlasContainer)) {
+          owner.batch(() => applyProps(instance, previousProps, props));
+        } else {
+          applyProps(instance, previousProps, props);
         }
       },
 

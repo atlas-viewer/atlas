@@ -12,8 +12,9 @@ export function usePreset(
     width: number;
     height: number;
     forceRefresh?: any;
+    /** Capture world-space camera state separately from the CSS surface dimensions. */
+    onBeforeUnmount?: (preset: Preset) => void;
     controllerConfig?: PresetArgs['controllerConfig'];
-    interactionMode?: PresetArgs['interactionMode'];
     unstable_webglRenderer?: boolean;
     onWebGLFallback?: PresetArgs['onWebGLFallback'];
     onImageError?: PresetArgs['onImageError'];
@@ -81,7 +82,6 @@ export function usePreset(
       dpi: window.devicePixelRatio || 1,
       forceRefresh: options.forceRefresh,
       controllerConfig: options.controllerConfig,
-      interactionMode: options.interactionMode,
       unstable_webglRenderer: options.unstable_webglRenderer,
       onWebGLFallback: (event) => {
         if (liveCallbacksRef.current.onWebGLFallback) {
@@ -116,7 +116,8 @@ export function usePreset(
     return () => {
       cancelDeferredSetPreset();
       if (createdPreset) {
-        const currentViewport = createdPreset.runtime.getViewport();
+        options.onBeforeUnmount?.(createdPreset);
+        const currentViewport = options.onBeforeUnmount ? undefined : createdPreset.runtime.getViewport();
         viewport.current = {
           ...viewport.current,
           ...currentViewport,
@@ -142,7 +143,6 @@ export function usePreset(
     presetArgs,
     options.unstable_webglRenderer,
     options.controllerConfig,
-    options.interactionMode,
     options.imageLoading,
     options.webglFallbackOnImageLoadError,
     options.webglReadiness,

@@ -1,9 +1,9 @@
 import { ImageService } from '@iiif/presentation-3';
 import { getId, GetTile } from './shared';
-import { imageServiceLoader } from '@atlas-viewer/iiif-image-api';
+import { getImageServiceLoader } from './image-service-loader';
 
 export async function getTileFromImageService(infoJsonId: string, width: number, height: number): Promise<GetTile> {
-  const imageService = await imageServiceLoader.loadService({
+  const imageService = await getImageServiceLoader().loadService({
     id: infoJsonId,
     width: width,
     height: height,

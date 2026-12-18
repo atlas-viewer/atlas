@@ -12,6 +12,8 @@ import type { Preset, PresetArgs } from './_types';
 export type CanvasPresetName = 'canvas-preset';
 
 export type CanvasPresetOptions = {
+  maxCanvasCacheBytes?: number;
+  imageResourceStore?: import('../../shared/image-resource-store').ImageResourceStore;
   controllerConfig?: any;
   interactive?: boolean;
   dpi?: number;
@@ -23,7 +25,7 @@ export type CanvasPresetOptions = {
 };
 
 /**
- * Lightweight 2D Canvas preset that omits WebGLRenderer, PdfScrollZoneController, and StaticRenderer.
+ * Lightweight 2D Canvas preset that omits WebGLRenderer and StaticRenderer.
  */
 export function canvasPreset({
   interactive = true,
@@ -40,6 +42,8 @@ export function canvasPreset({
   runtimeOptions,
   onImageError,
   imageLoading,
+  imageResourceStore,
+  maxCanvasCacheBytes,
   navigatorRendererOptions,
   navigatorShowAnnotations = false,
 }: PresetArgs & CanvasPresetOptions): Preset {
@@ -65,6 +69,8 @@ export function canvasPreset({
     box: canvasBox,
     polygon,
     imageLoading,
+    imageResourceStore,
+    maxCanvasCacheBytes,
     onImageError,
   });
 
@@ -73,6 +79,7 @@ export function canvasPreset({
   const navigatorRenderer = navigatorElement
     ? new HomeNavigatorRenderer(navigatorElement, {
         showAnnotations: navigatorShowAnnotations,
+        imageRequestPool: imageResourceStore ? baseRenderer.imageRequestPool : undefined,
         viewportStroke: navigatorRendererOptions?.viewportStroke,
         sharedCanvasRenderer: baseRenderer,
         onRequestRender: () => {
@@ -117,9 +124,7 @@ export function canvasPreset({
     unmount() {
       runtime.comparison?.destroy();
       unmountComponentAtNode(runtime);
-      runtime.stopControllers();
-      runtime.stop();
-      runtime.reset();
+      runtime.dispose();
       if (em) {
         em.stop();
       }

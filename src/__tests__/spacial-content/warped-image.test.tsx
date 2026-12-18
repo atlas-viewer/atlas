@@ -1,7 +1,9 @@
 /** @vitest-environment happy-dom */
 
+import { drawWarpedTile } from '../../modules/canvas-renderer/draw-warped-tile';
 import { DnaFactory, type Strand } from '@atlas-viewer/dna';
 import React from 'react';
+import { act, flushRender, renderInAct, setupActEnvironment } from '../helpers/react-act';
 import { describe, expect, test, vi } from 'vitest';
 import { CanvasRenderer } from '../../modules/canvas-renderer/canvas-renderer';
 import { createMapProjection } from '../../modules/maps/projection';
@@ -244,11 +246,11 @@ describe('canvas rendering of warped tiles', () => {
   }
 
   test('affine tiles are one transformed draw without clipping', () => {
-    const { renderer, context } = createRenderer();
+    const { context } = createRenderer();
     const tile = makeImage('affine').mesh[0];
     const source = {} as CanvasImageSource;
 
-    (renderer as any).drawWarpedTile(source, tile, 10, 20, 200, 100);
+    drawWarpedTile(context, source, tile, 10, 20, 200, 100);
 
     expect(context.transform).toHaveBeenCalledTimes(1);
     expect(context.drawImage).toHaveBeenCalledTimes(1);
@@ -257,11 +259,11 @@ describe('canvas rendering of warped tiles', () => {
   });
 
   test('destination masks clip in image coordinates before applying texture transforms', () => {
-    const { renderer, context } = createRenderer();
+    const { context } = createRenderer();
     const tile = makeImage('affine').mesh[0];
     tile.destinationMask = Float32Array.from([0, 0, 30, 0, 15, 40]);
-    (renderer as any).drawWarpedTile(
-      {},
+    drawWarpedTile(context,
+      {} as CanvasImageSource,
       tile,
       10,
       20,
@@ -288,7 +290,7 @@ describe('canvas rendering of warped tiles', () => {
     renderer.prepareLayer(image, image.points);
     expect((renderer as any).ctx).toBe(scratch);
     const tile = image.mesh[0];
-    (renderer as any).drawWarpedTile({}, tile, 0, 0, 200, 100);
+    drawWarpedTile(scratch, {} as CanvasImageSource, tile, 0, 0, 200, 100);
     expect(scratch.drawImage.mock.calls.length).toBeGreaterThan(2);
     expect(scratch.globalAlpha).toBe(1);
     expect(context.drawImage).not.toHaveBeenCalled();
@@ -303,10 +305,10 @@ describe('canvas rendering of warped tiles', () => {
   });
 
   test('mesh tiles clip and draw every triangle', () => {
-    const { renderer, context } = createRenderer();
+    const { context } = createRenderer();
     const tile = makeImage('thinPlateSpline').mesh[0];
 
-    (renderer as any).drawWarpedTile({} as CanvasImageSource, tile, 0, 0, 400, 300);
+    drawWarpedTile(context, {} as CanvasImageSource, tile, 0, 0, 400, 300);
 
     const triangles = tile.indices.length / 3;
     expect(context.clip).toHaveBeenCalledTimes(triangles);
@@ -327,7 +329,7 @@ describe('canvas rendering of warped tiles', () => {
       image.__parent = group;
       image.style.opacity = 0.4;
       renderer.prepareLayer(image, image.points);
-      (renderer as any).drawWarpedTile({}, image.mesh[0], 0, 0, 200, 100);
+      drawWarpedTile(scratch, {} as CanvasImageSource, image.mesh[0], 0, 0, 200, 100);
       renderer.finishLayer();
     }
     expect(scratch.clearRect).toHaveBeenCalledTimes(1);
@@ -425,7 +427,7 @@ describe('canvas rendering of warped tiles', () => {
         [0, 700],
       ],
     }).mesh[0];
-    (renderer as any).drawWarpedTile({} as CanvasImageSource, tile, 10, 20, 400, 300);
+    drawWarpedTile(context, {} as CanvasImageSource, tile, 10, 20, 400, 300);
     const draws = tile.affine ? 1 : tile.indices.length / 3;
     expect(context.clip.mock.calls.filter((args: unknown[]) => args[0] === 'evenodd')).toHaveLength(draws);
     expect(context.drawImage).toHaveBeenCalledTimes(draws);
@@ -443,7 +445,7 @@ describe('canvas rendering of warped tiles', () => {
   });
 
   test('an affine tile maps the image corners onto the mapped corners', () => {
-    const { renderer, context } = createRenderer();
+    const { context } = createRenderer();
     // Three points define an affine map exactly.
     const exact = controlPoints.slice(0, 3);
     const transformer = createWarpTransformer(exact, 'affine');
@@ -460,7 +462,7 @@ describe('canvas rendering of warped tiles', () => {
     const width = tile.bounds.x2 - tile.bounds.x1;
     const height = tile.bounds.y2 - tile.bounds.y1;
     // Paint the tile at 2 screen px per map unit, at screen (50, 60).
-    (renderer as any).drawWarpedTile({} as CanvasImageSource, tile, 50, 60, width * 2, height * 2);
+    drawWarpedTile(context, {} as CanvasImageSource, tile, 50, 60, width * 2, height * 2);
 
     const [a, b, c, d, e, f] = context.transform.mock.calls[0];
     const px = (u: number, v: number) => [a * u + c * v + e, b * u + d * v + f];
@@ -548,12 +550,7 @@ class MockRenderer implements Renderer {
   }
 }
 
-async function flushRender() {
-  await Promise.resolve();
-  await Promise.resolve();
-  // Passive effects (onError) flush a little after the commit.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-}
+setupActEnvironment();
 
 function collectWarped(runtime: Runtime): WarpedImage[] {
   const found: WarpedImage[] = [];
@@ -581,7 +578,7 @@ describe('MapWarpedImage', () => {
     });
     runtime.stop();
     const render = (element: React.ReactElement) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         React.createElement(
           'world',
           null,
@@ -843,7 +840,7 @@ describe('WarpedMapLayer over ordinary IIIF tiles', () => {
       },
     } as any;
     const render = (options: Record<string, unknown> = {}) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         <world>
           <world-object id="sheet" width={1000} height={700} x={150} y={75} scale={0.5}>
             <TileSet tiles={tiles} width={1000} height={700} />
@@ -893,7 +890,7 @@ describe('WarpedMapLayer over ordinary IIIF tiles', () => {
     await flushRender();
     await frame();
     const oldOverlay = overlay.images[0];
-    controller.setControlPoints(controlPoints.map((p) => ({ ...p, map: { lng: p.map.lng + 0.1, lat: p.map.lat } })));
+    act(() => controller.setControlPoints(controlPoints.map((p) => ({ ...p, map: { lng: p.map.lng + 0.1, lat: p.map.lat } }))));
     await flushRender();
     await frame();
     expect(overlay.images[0]).not.toBe(oldOverlay);
@@ -910,7 +907,7 @@ describe('WarpedMapLayer over ordinary IIIF tiles', () => {
     });
     runtime.stop();
     const onError = vi.fn();
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       <world>
         <world-object width={1000} height={700}>
           <WarpedMapLayer imageWidth={1000} imageHeight={700} controlPoints={[]} onError={onError} />

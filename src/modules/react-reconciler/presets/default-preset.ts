@@ -5,18 +5,26 @@ import { CanvasRenderer } from '../../canvas-renderer/canvas-renderer';
 import { CompositeRenderer } from '../../composite-renderer/composite-renderer';
 import { HomeNavigatorRenderer, type HomeNavigatorOptions } from '../../navigator-renderer/home-navigator-renderer';
 import { OverlayRenderer } from '../../overlay-renderer/overlay-renderer';
-import { pdfScrollZoneController } from '../../pdf-scroll-zone-controller/pdf-scroll-zone-controller';
 import { popmotionController } from '../../popmotion-controller/popmotion-controller';
-import { isWebGLImageFastPathCandidate } from '../../webgl-renderer/webgl-eligibility';
+import {
+  isWebGLCompositionImageCandidate,
+  isWebGLImageFastPathCandidate,
+} from '../../webgl-renderer/webgl-eligibility';
 import { WebGLRenderer } from '../../webgl-renderer/webgl-renderer';
 import { unmountComponentAtNode } from '../reconciler';
 import type { Preset, PresetArgs } from './_types';
 
+function canPaintOnWebGL([paint, , , context]: import('../../../world-objects/paint').Paint) {
+  return context?.composition ? isWebGLCompositionImageCandidate(paint) : isWebGLImageFastPathCandidate(paint, 0);
+}
+
 export type DefaultPresetName = 'default-preset';
 
 export type DefaultPresetOptions = {
+  maxTextureCacheBytes?: number;
+  maxCanvasCacheBytes?: number;
+  imageResourceStore?: import('../../shared/image-resource-store').ImageResourceStore;
   controllerConfig?: any;
-  interactionMode?: 'popmotion' | 'pdf-scroll-zone';
   unstable_webglRenderer?: boolean;
   interactive?: boolean;
   dpi?: number;
@@ -35,7 +43,6 @@ export function defaultPreset({
   parityCanvasElement,
   overlayElement,
   controllerConfig,
-  interactionMode = 'popmotion',
   unstable_webglRenderer,
   dpi,
   debug,
@@ -46,8 +53,11 @@ export function defaultPreset({
   onWebGLFallback,
   onImageError,
   imageLoading,
+  imageResourceStore,
+  maxCanvasCacheBytes,
   webglFallbackOnImageLoadError,
   webglReadiness,
+  maxTextureCacheBytes,
   navigatorRendererOptions,
   navigatorShowAnnotations = false,
 }: PresetArgs & DefaultPresetOptions): Preset {
@@ -57,9 +67,8 @@ export function defaultPreset({
 
   canvasElement.style.userSelect = 'none';
 
-  const controllerFactory = interactionMode === 'pdf-scroll-zone' ? pdfScrollZoneController : popmotionController;
   const controller = interactive
-    ? controllerFactory({
+    ? popmotionController({
         minZoomFactor: 0.5,
         maxZoomFactor: 3,
         enableClickToZoom: false,
@@ -78,8 +87,10 @@ export function defaultPreset({
         onFatalImageError: onWebGLFallback,
         onImageError,
         imageLoading,
+        imageResourceStore,
         fallbackOnImageLoadError: webglFallbackOnImageLoadError,
         readiness: webglReadiness,
+        maxTextureCacheBytes,
       });
     } catch (error) {
       baseRenderer = new CanvasRenderer(canvasElement, {
@@ -88,6 +99,8 @@ export function defaultPreset({
         box: canvasBox,
         polygon,
         imageLoading,
+        imageResourceStore,
+        maxCanvasCacheBytes,
         onImageError,
       });
     }
@@ -98,6 +111,8 @@ export function defaultPreset({
       box: canvasBox,
       polygon,
       imageLoading,
+      imageResourceStore,
+      maxCanvasCacheBytes,
       onImageError,
     });
   }
@@ -112,9 +127,12 @@ export function defaultPreset({
         box: canvasBox,
         polygon,
         paintImages: true,
-        shouldPaintImage: (paint, index) => !isWebGLImageFastPathCandidate(paint, index),
+        shouldPaintImage: (paint, index) =>
+          renderer.usingCompositionFallback || !isWebGLImageFastPathCandidate(paint, index),
         readiness: 'immediate',
         imageLoading,
+        imageResourceStore,
+        maxCanvasCacheBytes,
         onImageError,
       });
     } catch {
@@ -128,6 +146,7 @@ export function defaultPreset({
   const navigatorRenderer = navigatorElement
     ? new HomeNavigatorRenderer(navigatorElement, {
         showAnnotations: navigatorShowAnnotations,
+        imageRequestPool: imageResourceStore ? baseRenderer.imageRequestPool : undefined,
         viewportStroke: navigatorRendererOptions?.viewportStroke,
         sharedCanvasRenderer: baseRenderer instanceof CanvasRenderer ? baseRenderer : undefined,
         onRequestRender: () => {
@@ -137,18 +156,21 @@ export function defaultPreset({
       })
     : undefined;
 
-  const renderer = new CompositeRenderer([
-    baseRenderer,
-    parityCanvasRenderer,
-    overlayElement
-      ? new OverlayRenderer(overlayElement, {
-          box: shouldRenderBoxesInOverlay,
-          text: true,
-          triggerResize: forceRefresh,
-        })
-      : undefined,
-    navigatorRenderer,
-  ]);
+  const renderer: CompositeRenderer = new CompositeRenderer(
+    [
+      baseRenderer,
+      parityCanvasRenderer,
+      overlayElement
+        ? new OverlayRenderer(overlayElement, {
+            box: shouldRenderBoxesInOverlay,
+            text: true,
+            triggerResize: forceRefresh,
+          })
+        : undefined,
+      navigatorRenderer,
+    ],
+    parityCanvasRenderer ? canPaintOnWebGL : undefined
+  );
 
   const runtime = new Runtime(
     renderer,
@@ -173,9 +195,7 @@ export function defaultPreset({
     unmount() {
       runtime.comparison?.destroy();
       unmountComponentAtNode(runtime);
-      runtime.stopControllers();
-      runtime.stop();
-      runtime.reset();
+      runtime.dispose();
       if (em) {
         em.stop();
       }

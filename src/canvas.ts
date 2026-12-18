@@ -1,7 +1,7 @@
 /**
  * Lightweight 2D Canvas entry point for Atlas.
  *
- * Excludes WebGLRenderer, PdfScrollZoneController, StaticRenderer, DevTools,
+ * Excludes WebGLRenderer, StaticRenderer, DevTools,
  * Comparison, and Map/Warped layers so standard IIIF deep-zoom viewers stay lean.
  */
 export * from './events';
@@ -21,6 +21,7 @@ export * from './modules/react-reconciler/components/AtlasWithReconciler';
 export * from './modules/react-reconciler/components/BoxDraw';
 export * from './modules/react-reconciler/components/Container';
 export * from './modules/react-reconciler/components/HTMLPortal';
+export * from './modules/react-reconciler/components/AtlasImage';
 export * from './modules/react-reconciler/components/ImageService';
 export * from './modules/react-reconciler/components/RegionHighlight';
 export * from './modules/react-reconciler/components/ResizeWorldItem';
@@ -61,3 +62,17 @@ export * from './utility/merge-styles';
 export * from './world';
 export * from './world-objects/world-object';
 export * from './world-objects/zone';
+
+export { ImageResourceStore, type ImageResourceStoreOptions } from './modules/shared/image-resource-store';
+
+export { useCamera, useCameraState, useCameraTour, type CameraHandle } from './modules/react-reconciler/hooks/use-camera';
+export { HomeInset, type HomeInsetProps } from './modules/react-reconciler/components/HomeInset';
+export { ScrollTour, useTourState, type ScrollTourProps } from './modules/react-reconciler/components/ScrollTour';
+export { ImageLayout, type ImageLayoutProps } from './modules/react-reconciler/components/ImageLayout';
+export * from './modules/react-reconciler/components/AnnotationPopup';
+export * from './modules/react-reconciler/components/AnnotationEditor';
+export type { RendererChoice, RendererStatus } from './diagnostics';
+
+export * from './modules/react-reconciler/components/Marker';
+export * from './modules/react-reconciler/components/Path';
+export type { CameraTour, CameraStop, TourChapter, TourOptions, TourPlayback, TourState } from './camera-tour';

@@ -1,12 +1,16 @@
+import { eventsDefaults } from '../../../clean-objects/traits/evented';
 import {
   applyGenericObjectProps,
   constrainObjectBounds,
   genericObjectDefaults,
   getBounds,
   homePosition,
+  objectForEach,
 } from '../../../clean-objects/traits/generic-object';
-import { append, remove, insertBefore, hideInstance } from '../../../clean-objects/traits/container';
-import { dna, DnaFactory, dnaLength } from '@atlas-viewer/dna';
+import { append, remove, insertBefore, hideInstance, syncZonePoints } from '../../../clean-objects/traits/container';
+import { dna, DnaFactory, dnaLength, transform } from '@atlas-viewer/dna';
+import { getAllPointsAt } from '../../../clean-objects/traits/paintable';
+import { getScheduledUpdates } from '../../../clean-objects/traits/scheduled-updates';
 
 describe('Container', function () {
   test('adding single item to container', () => {
@@ -210,8 +214,12 @@ describe('Container', function () {
     const object = genericObjectDefaults('node');
     const child1 = genericObjectDefaults('node');
 
-    expect(() => append(object as any, child1)).toThrowErrorMatchingInlineSnapshot(`[Error: Can only insert into container]`);
-    expect(() => remove(object as any, child1)).toThrowErrorMatchingInlineSnapshot(`[Error: Can only remove from container]`);
+    expect(() => append(object as any, child1)).toThrowErrorMatchingInlineSnapshot(
+      `[Error: Can only insert into container]`
+    );
+    expect(() => remove(object as any, child1)).toThrowErrorMatchingInlineSnapshot(
+      `[Error: Can only remove from container]`
+    );
     expect(() => insertBefore(object as any, child1, child1)).toThrowErrorMatchingInlineSnapshot(
       `[Error: Can only insert into container]`
     );
@@ -302,7 +310,7 @@ describe('Container', function () {
 
       expect(home).toEqual(DnaFactory.singleBox(200, 100, -50, 0));
     });
-    test.skip('vertical case', () => {
+    test('vertical case', () => {
       const object = genericObjectDefaults('node');
 
       applyGenericObjectProps(object, {
@@ -315,4 +323,74 @@ describe('Container', function () {
       expect(home).toEqual(expected);
     });
   });
+});
+
+test('zone membership does not rebind or detach children from their owning parent', () => {
+  const parent = genericObjectDefaults('container');
+  const zone = genericObjectDefaults('container');
+  zone.node.zone = true;
+  const otherZone = genericObjectDefaults('container');
+  otherZone.node.zone = true;
+  const children = Array.from({ length: 6 }, (_, i) => {
+    const child = genericObjectDefaults('node');
+    applyGenericObjectProps(child, { target: { x: i * 10, y: 0, width: 5, height: 5 } });
+    append(parent, child);
+    return child;
+  });
+  const view = children[0].points;
+  for (const child of children) append(zone, child);
+  append(otherZone, children[0]);
+  expect(children[0].points).toBe(view);
+  expect(children[0].node.parent).toBe(parent);
+  children[0].points[1] = 42;
+  expect(parent.node.listPoints[1]).toBe(42);
+  syncZonePoints(zone);
+  syncZonePoints(otherZone);
+  expect(zone.node.listPoints[1]).toBe(42);
+  expect(otherZone.node.listPoints[1]).toBe(42);
+  remove(zone, children[0]);
+  expect(children[0].node.parent).toBe(parent);
+  expect(parent.node.listPoints[1]).toBe(42);
+});
+
+test('insertions follow paint order after prior reorders and removals', () => {
+  const parent = genericObjectDefaults('container');
+  const a = genericObjectDefaults('node'),
+    b = genericObjectDefaults('node');
+  const c = genericObjectDefaults('node'),
+    d = genericObjectDefaults('node');
+  append(parent, a);
+  append(parent, b);
+  append(parent, c);
+  insertBefore(parent, d, b);
+  remove(parent, a);
+  const e = genericObjectDefaults('node');
+  insertBefore(parent, e, b);
+  const visited: unknown[] = [];
+  objectForEach(parent, (child) => visited.push(child));
+  expect(visited).toEqual([d, e, b, c]);
+});
+
+test('expands translated, scaled bounds without moving children when local coordinates are negative', () => {
+  const parent = { ...genericObjectDefaults('container'), ...eventsDefaults() };
+  applyGenericObjectProps(parent, { target: { x: 100, y: 50, width: 20, height: 20 }, display: { width: 10 } });
+  const first = { ...genericObjectDefaults('node'), ...eventsDefaults() },
+    second = { ...genericObjectDefaults('node'), ...eventsDefaults() };
+  applyGenericObjectProps(first, { target: { x: -10, y: -5, width: 5, height: 5 } });
+  applyGenericObjectProps(second, { target: { x: 15, y: 10, width: 5, height: 5 } });
+  append(parent, first);
+  const buffer = parent.buffers.filteredPoints;
+  append(parent, second);
+  expect(parent.buffers.filteredPoints).toBe(buffer);
+  expect(Array.from(parent.points)).toEqual([1, 80, 40, 140, 80]);
+  applyGenericObjectProps(parent, { target: { x: 100, y: 50, width: 20, height: 20 }, display: { width: 10 } });
+  expect(Array.from(parent.points)).toEqual([1, 80, 40, 140, 80]);
+  const paints = getAllPointsAt(parent, DnaFactory.singleBox(100, 100, 70, 30), 1);
+  const firstPaint = paints.find(([child]) => child === first)!;
+  const secondPaint = paints.find(([child]) => child === second)!;
+  expect(Array.from(transform(firstPaint[1], firstPaint[2]!))).toEqual([1, 80, 40, 90, 50]);
+  expect(Array.from(transform(secondPaint[1], secondPaint[2]!))).toEqual([1, 130, 70, 140, 80]);
+  expect(getScheduledUpdates(parent, DnaFactory.singleBox(5, 5, 131, 71), 1)).toEqual([]);
+  applyGenericObjectProps(parent, { target: { x: 200, y: 50, width: 20, height: 20 }, display: { width: 10 } });
+  expect(Array.from(parent.points)).toEqual([1, 180, 40, 240, 80]);
 });

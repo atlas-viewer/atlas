@@ -45,3 +45,8 @@ export class AtlasImageServiceLoader extends ImageServiceLoader {
     }
   }
 }
+
+let shared: AtlasImageServiceLoader | undefined;
+export function getImageServiceLoader() {
+  return (shared ??= new AtlasImageServiceLoader());
+}

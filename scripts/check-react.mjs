@@ -26,16 +26,27 @@ const entry = pkg.exports['./react'];
 for (const format of ['import', 'require']) {
   const target = typeof entry[format] === 'string' ? entry[format] : entry[format].default;
   inspect(resolve(root, target));
-  const module = format === 'import'
-    ? await import(pathToFileURL(resolve(root, target)))
-    : require(pkg.name + '/react');
+  const module =
+    format === 'import' ? await import(pathToFileURL(resolve(root, target))) : require(pkg.name + '/react');
   const rootTarget = pkg.exports['.'][format];
-  const legacy = format === 'import'
-    ? await import(pathToFileURL(resolve(root, typeof rootTarget === 'string' ? rootTarget : rootTarget.default)))
-    : require(pkg.name);
-  for (const key of ['AtlasContext', 'BoundsContext', 'ReactAtlas', 'World', 'Runtime']) {
+  const legacy =
+    format === 'import'
+      ? await import(pathToFileURL(resolve(root, typeof rootTarget === 'string' ? rootTarget : rootTarget.default)))
+      : require(pkg.name);
+  for (const key of ['AnnotationPopup', 'AtlasContext', 'BoundsContext', 'ReactAtlas', 'World', 'Runtime']) {
     assert(module[key], `Missing export ${key}`);
     assert.equal(module[key], legacy[key], `${format} duplicates ${key}`);
+  }
+  for (const subpath of ['core', 'standalone']) {
+    const target = pkg.exports[`./${subpath}`][format];
+    const independent =
+      format === 'import'
+        ? await import(pathToFileURL(resolve(root, typeof target === 'string' ? target : target.default)))
+        : require(pkg.name + '/' + subpath);
+    for (const key of ['World', 'AtlasContainer']) {
+      assert(independent[key], `Missing ${subpath} export ${key}`);
+      assert.equal(independent[key], legacy[key], `${format} ${subpath} duplicates ${key}`);
+    }
   }
   for (const key of ['HTMLPortal', 'DevTools', 'AtlasAuto', 'CanvasPanel']) assert(!(key in module), key);
   if (typeof entry[format] === 'object') assert(existsSync(resolve(root, entry[format].types)));

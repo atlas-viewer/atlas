@@ -38,6 +38,7 @@ function createMockGL(canvas: HTMLCanvasElement) {
     LINK_STATUS: 4,
     ARRAY_BUFFER: 5,
     STATIC_DRAW: 6,
+    STREAM_DRAW: 25,
     COLOR_BUFFER_BIT: 7,
     TEXTURE_2D: 8,
     UNPACK_FLIP_Y_WEBGL: 9,
@@ -147,6 +148,29 @@ describe('WebGLRenderer fallback events', () => {
     vi.restoreAllMocks();
   });
 
+  test('shares the download but uploads every visible placement of the same image', async () => {
+    const canvas = createMockCanvas();
+    canvas.getContext = vi.fn(() => createMockGL(canvas));
+    const renderer = new WebGLRenderer(canvas);
+    const load = vi.spyOn(renderer.imageRequestPool as any, 'createRequest')
+      .mockResolvedValue({ naturalWidth: 100, naturalHeight: 100 });
+    const images = Array.from({ length: 3 }, () =>
+      new SingleImage({ uri: 'https://example.org/shared.jpg', width: 100, height: 100 })
+    );
+    renderer.beforeFrame({} as any, 16, {} as any, { ...defaultHookOptions });
+    for (const [index, image] of images.entries()) {
+      renderer.prepareLayer(image);
+      renderer.paint(image, 0, index * 100, 0, 100, 100);
+      renderer.finishLayer();
+    }
+    renderer.afterFrame();
+    await vi.waitFor(() => {
+      for (const image of images) expect(image.__host.webgl.textures[0]).toBeDefined();
+    });
+    expect(load).toHaveBeenCalledOnce();
+    renderer.dispose();
+  });
+
   test('does not retain source images across viewers', async () => {
     for (let index = 0; index < 2; index++) {
       const canvas = createMockCanvas();
@@ -246,7 +270,7 @@ describe('WebGLRenderer fallback events', () => {
       onImageError,
       imageLoading: { maxAttempts: 1, errorRetryIntervalMs: 5000 },
     });
-    vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockReturnValue({
+    vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
       requestKey: 'test',
       release: vi.fn(),
       promise: Promise.reject(new Error('load failed')),
@@ -288,7 +312,7 @@ describe('WebGLRenderer fallback events', () => {
       fallbackOnImageLoadError: true,
       imageLoading: { maxAttempts: 1 },
     });
-    vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockReturnValue({
+    vi.spyOn(renderer.imageRequestPool, 'acquire').mockReturnValue({
       requestKey: 'test',
       release: vi.fn(),
       promise: Promise.reject(new Error('load failed')),
@@ -342,8 +366,7 @@ describe('WebGLRenderer fallback events', () => {
 
   test('uses HiDPI backing size with CSS-space resolution uniform', () => {
     const canvas = createMockCanvas();
-    canvas.clientWidth = 120;
-    canvas.clientHeight = 80;
+    Object.defineProperties(canvas, { clientWidth: { value: 120 }, clientHeight: { value: 80 } });
     const gl = createMockGL(canvas);
     canvas.getContext = vi.fn((type) => {
       if (type === 'webgl2') {
@@ -549,7 +572,7 @@ describe('WebGLRenderer fallback events', () => {
     });
 
     const renderer = new WebGLRenderer(canvas, { dpi: 1 });
-    const acquire = vi.spyOn((renderer as any).imageRequestPool, 'acquire');
+    const acquire = vi.spyOn(renderer.imageRequestPool, 'acquire');
     const image = new SingleImage();
     image.applyProps({
       id: 'inactive-image',
@@ -590,7 +613,7 @@ describe('WebGLRenderer fallback events', () => {
     });
 
     const renderer = new WebGLRenderer(canvas, { dpi: 1 });
-    const acquire = vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockImplementation((url: string) => ({
+    const acquire = vi.spyOn(renderer.imageRequestPool, 'acquire').mockImplementation((url: string) => ({
       requestKey: url,
       release: vi.fn(),
       promise: new Promise(() => {}),
@@ -648,7 +671,7 @@ describe('WebGLRenderer fallback events', () => {
     });
 
     const renderer = new WebGLRenderer(canvas, { dpi: 1 });
-    const acquire = vi.spyOn((renderer as any).imageRequestPool, 'acquire').mockImplementation(() => ({
+    const acquire = vi.spyOn(renderer.imageRequestPool, 'acquire').mockImplementation(() => ({
       requestKey: 'test',
       release: vi.fn(),
       promise: new Promise(() => {}),
@@ -752,7 +775,7 @@ describe('WebGLRenderer fallback events', () => {
     renderer.afterFrame();
     await flushMicrotasks();
 
-    const tileKey = `${image.id}::${image.display.scale}::0`;
+    const tileKey = (renderer as any).getTileKey(image, 0);
     expect(acquire).toHaveBeenCalledTimes(1);
     expect((renderer as any).inFlightImageLoads.has(tileKey)).toBe(true);
 
@@ -811,7 +834,7 @@ describe('WebGLRenderer fallback events', () => {
     image.__host.webgl.textures[0] = {};
     image.__host.webgl.loadedAt[0] = undefined;
     image.__host.webgl.tileState[0] = { state: 'decoded' };
-    (renderer as any).pendingTileReveals.set(`${image.id}::${image.display.scale}::0`, {
+    (renderer as any).pendingTileReveals.set((renderer as any).getTileKey(image, 0), {
       paint: image,
       index: 0,
       queuedFrame: 0,
@@ -847,7 +870,7 @@ describe('WebGLRenderer fallback events', () => {
     image.__host.webgl.textures[0] = {};
     image.__host.webgl.loadedAt[0] = undefined;
     image.__host.webgl.tileState[0] = { state: 'decoded' };
-    (renderer as any).pendingTileReveals.set(`${image.id}::${image.display.scale}::0`, {
+    (renderer as any).pendingTileReveals.set((renderer as any).getTileKey(image, 0), {
       paint: image,
       index: 0,
       queuedFrame: 1,
@@ -1168,4 +1191,95 @@ test('removing a composite child and resetting the renderer release textures exa
   expect(gl.deleteTexture).toHaveBeenCalledTimes(2);
   expect(renderer.imagePaints.size).toBe(0);
   expect(images[1].__host.webgl).toBeUndefined();
+});
+
+test('draws affine image tiles with intersected clips, texture coordinates, and inherited opacity', () => {
+  const canvas = createMockCanvas();
+  const gl = createMockGL(canvas);
+  canvas.getContext = vi.fn(() => gl);
+  const renderer = new WebGLRenderer(canvas, {
+    dpi: 2,
+    imageLoading: { revealDelayFrames: 0, revealBatchWindowFrames: 0 },
+  });
+  const image = SingleImage.fromImage('/composed.jpg', { width: 10, height: 10 });
+  image.style.opacity = 0.5;
+  const comparison = resolveComparisonClip({ angle: 0, position: 0.32 }, 100, 100, 'first');
+  renderer.prepareLayer(image, undefined, {
+    composition: {
+      transform: [0, 2, -2, 0, 40, 10],
+      opacity: 0.4,
+      clips: [
+        [[24, 12], [38, 12], [38, 28], [24, 28]],
+        [[31, 11], [22, 20], [31, 29], [40, 20]],
+      ],
+    },
+    viewportClip: comparison,
+  });
+  image.__host.webgl.onLoad(0, { naturalWidth: 10, naturalHeight: 10 });
+  renderer.paint(image, 0, 0, 0, 10, 10);
+  renderer.finishLayer();
+
+  expect(gl.uniform1f).toHaveBeenLastCalledWith(renderer.uniforms.alpha, 0.2);
+  expect(gl.uniform4f).toHaveBeenLastCalledWith(renderer.uniforms.comparison, 1, 0, 32, 1);
+  expect(gl.drawArrays).toHaveBeenLastCalledWith(gl.TRIANGLES, 0, 18);
+  const [target, buffer, usage, offset, length] = gl.bufferData.mock.calls.at(-1);
+  expect([target, usage, offset, length]).toEqual([gl.ARRAY_BUFFER, gl.STREAM_DRAW, 0, 72]);
+  const polygonVertices = new Set<string>();
+  for (let index = 0; index < length; index += 4) {
+    const [x, y, u, v] = buffer.subarray(index, index + 4);
+    polygonVertices.add(`${x},${y}`);
+    expect(u).toBeCloseTo((y - 10) / 20);
+    expect(v).toBeCloseTo((40 - x) / 20);
+  }
+  expect(polygonVertices).toEqual(new Set(['24,18', '24,22', '30,12', '32,12', '38,18', '38,22', '30,28', '32,28']));
+  expect(renderer.isReady()).toBe(true);
+
+  const ordinary = SingleImage.fromImage('/ordinary.jpg', { width: 10, height: 10 });
+  renderer.prepareLayer(ordinary);
+  ordinary.__host.webgl.onLoad(0, { naturalWidth: 10, naturalHeight: 10 });
+  renderer.paint(ordinary, 0, 50, 0, 10, 10);
+  renderer.finishLayer();
+  expect(gl.uniform4f).toHaveBeenLastCalledWith(renderer.uniforms.comparison, 0, 0, 0, 0);
+  expect(gl.uniform1f).toHaveBeenLastCalledWith(renderer.uniforms.alpha, 1);
+  expect(gl.bufferData).toHaveBeenLastCalledWith(gl.ARRAY_BUFFER, new Float32Array([
+    50, 0, 60, 0, 50, 10, 50, 10, 60, 0, 60, 10,
+  ]), gl.STATIC_DRAW);
+  expect(gl.drawArrays).toHaveBeenLastCalledWith(gl.TRIANGLES, 0, 6);
+  renderer.dispose();
+  expect(gl.deleteTexture).toHaveBeenCalledTimes(2);
+});
+
+test('skips fully clipped tiles and draws a rotated tile when its clip moves into view', () => {
+  const canvas = createMockCanvas();
+  const gl = createMockGL(canvas);
+  canvas.getContext = vi.fn(() => gl);
+  const renderer = new WebGLRenderer(canvas);
+  const image = TiledImage.fromTile('/tiles', { width: 20, height: 20 }, { width: 10 }, 1);
+  image.display.rotation = 90;
+  renderer.prepareLayer(image, undefined, {
+    composition: {
+      transform: [1, 0, 0, 1, 20, 20],
+      opacity: 1,
+      clips: [[[0, 0], [10, 0], [10, 10], [0, 10]]],
+    },
+  });
+  renderer.paint(image, 0, 0, 0, 10, 10);
+  expect(renderer.tileRequestQueue).toHaveLength(0);
+  expect(gl.drawArrays).not.toHaveBeenCalled();
+  expect(renderer.isReady()).toBe(true);
+  renderer.finishLayer();
+
+  renderer.prepareLayer(image, undefined, {
+    composition: { transform: [1, 0, 0, 1, 20, 20], opacity: 1, clips: [] },
+  });
+  renderer.paint(image, 0, 0, 0, 10, 10);
+  expect(renderer.tileRequestQueue).toHaveLength(1);
+  expect(renderer.tileRequestQueue[0].priority).toBeCloseTo(Math.hypot(25, 25));
+  image.__host.webgl.onLoad(0, { naturalWidth: 10, naturalHeight: 10 });
+  renderer.paint(image, 0, 0, 0, 10, 10);
+  const [, vertices] = gl.bufferData.mock.calls.at(-1);
+  expect(Array.from(vertices.subarray(0, 12))).toEqual([30, 20, 0, 0, 30, 30, 1, 0, 20, 30, 1, 1]);
+  expect(gl.drawArrays).toHaveBeenLastCalledWith(gl.TRIANGLES, 0, 6);
+  renderer.finishLayer();
+  renderer.dispose();
 });

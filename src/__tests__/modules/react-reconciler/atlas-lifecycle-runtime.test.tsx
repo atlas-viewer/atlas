@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
-import React, { act } from 'react';
+import React from 'react';
+const { act } = React as typeof React & { act: typeof import('react-dom/test-utils').act };
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { Atlas } from '../../../modules/react-reconciler/Atlas';
@@ -65,7 +66,7 @@ function createMockPreset(options: any) {
     setHomePosition: vi.fn((_position?: { x: number; y: number; width: number; height: number }) => {}),
     setHomePaddingPx: vi.fn(),
     resize: vi.fn(),
-    registerHook: vi.fn(() => () => undefined),
+    registerHook: vi.fn((_name: string, _callback: () => void): (() => void) => () => {}),
     stopControllers: vi.fn(),
     stop: vi.fn(),
     reset: vi.fn(),
@@ -139,6 +140,41 @@ describe('Atlas lifecycle runtime behavior', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  test('top-level viewer options configure the preset and override corresponding nested values', async () => {
+    container = document.createElement('div');
+    root = createRoot(container);
+    originalDefaultPreset = presets['default-preset'];
+    const records: MockPresetRecord[] = [];
+    vi.spyOn(presets, 'default-preset').mockImplementation((options: any) => {
+      const record = createMockPreset(options);
+      records.push(record);
+      return record.preset as any;
+    });
+    await act(async () => {
+      root.render(
+        <Atlas
+          width={300}
+          height={500}
+          unstable_noReconciler
+          navigator={{ className: 'overview' }}
+          homePadding={20}
+          homePaddingPx={10}
+          dpi={2}
+          frameMode="demand"
+          maxOverZoom={4}
+          runtimeOptions={{ maxOverZoom: 1 }}
+        >
+          <React.Fragment />
+        </Atlas>
+      );
+      await flush();
+    });
+    expect(container.querySelector('.atlas-navigator.overview')).toBeTruthy();
+    expect(records[0].options.dpi).toBe(2);
+    expect(records[0].options.runtimeOptions).toMatchObject({ frameMode: 'demand', maxOverZoom: 4 });
+    expect(records[0].runtime.setHomePaddingPx).toHaveBeenCalledWith(20);
   });
 
   test('Hand/Draw updates the existing sketch runtime and enforces touch-action with inline styles hidden', async () => {
@@ -419,12 +455,12 @@ describe('Atlas lifecycle runtime behavior', () => {
       }));
       record.runtime.registerHook.mockImplementation((name: string, callback: () => void) => {
         if (name === 'useBeforeFrame') beforeFrameHooks.add(callback);
-        return () => beforeFrameHooks.delete(callback);
+        return () => { beforeFrameHooks.delete(callback); };
       });
       createdPreset = record;
       return record.preset as any;
     }) as any;
-    let createdPreset: MockPresetRecord;
+    let createdPreset!: MockPresetRecord;
 
     await act(async () => {
       root.render(
@@ -610,7 +646,6 @@ describe('Atlas lifecycle runtime behavior', () => {
           width={300}
           height={200}
           unstable_noReconciler
-          interactionMode="popmotion"
           runtimeOptions={runtimeOptions}
         >
           <React.Fragment />
@@ -629,7 +664,7 @@ describe('Atlas lifecycle runtime behavior', () => {
           width={300}
           height={200}
           unstable_noReconciler
-          interactionMode="pdf-scroll-zone"
+          controllerConfig={{ enableWheel: false }}
           runtimeOptions={runtimeOptions}
         >
           <React.Fragment />
@@ -642,6 +677,42 @@ describe('Atlas lifecycle runtime behavior', () => {
     expect(createdPresets[0].preset.unmount).toHaveBeenCalledTimes(1);
     expect(createdPresets[1].options.runtimeOptions).toEqual(runtimeOptions);
     expect(createdPresets[1].runtime.setOptions).toHaveBeenCalledWith(runtimeOptions);
+  });
+
+  test('configures the cover home before the one-time initial goHome', async () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    originalDefaultPreset = presets['default-preset'];
+    let record!: MockPresetRecord;
+    presets['default-preset'] = ((options: any) => {
+      record = createMockPreset(options);
+      record.runtime.world.width = 2400;
+      record.runtime.world.height = 1600;
+      record.runtime.goHome.mockImplementation(() => {
+        expect(record.runtime.manualHomePosition).toBe(true);
+        expect(record.runtime.setHomePosition).toHaveBeenCalled();
+        const home = record.runtime.setHomePosition.mock.lastCall![0]!;
+        expect(home.width / home.height).toBeCloseTo(300 / 200);
+      });
+      return record.preset as any;
+    }) as any;
+    const onCreated = vi.fn(() => {
+      expect(record.runtime.goHome).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      root.render(
+        <Atlas width={300} height={200} homeCover homePaddingPx={12} onCreated={onCreated} unstable_noReconciler>
+          <React.Fragment />
+        </Atlas>
+      );
+      await flush();
+    });
+
+    expect(record.runtime.setHomePaddingPx).toHaveBeenCalledWith(12);
+    expect(record.runtime.goHome).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
   test('world layout events preserve the latest static container and overlay measurements', async () => {
@@ -690,7 +761,6 @@ describe('Atlas lifecycle runtime behavior', () => {
     { homeOnResize: true, homeCover: true },
     { homeOnResize: true, homeCover: 'start' },
     { homeOnResize: true, homeCover: 'end' },
-    { homeOnResize: true, interactionMode: 'pdf-scroll-zone' },
     { homeOnResize: true, renderPreset: 'static-preset' },
   ] as const)('sizes the renderer before positioning the view: %j', async (props) => {
     container = document.createElement('div');
@@ -698,7 +768,7 @@ describe('Atlas lifecycle runtime behavior', () => {
     root = createRoot(container);
     let record!: MockPresetRecord;
     originalDefaultPreset = presets['default-preset'];
-    vi.spyOn(presets, 'renderPreset' in props ? props.renderPreset : 'default-preset').mockImplementation((options: any) => {
+    vi.spyOn(presets, props.renderPreset === 'static-preset' ? 'static-preset' : 'default-preset').mockImplementation((options: any) => {
       record = createMockPreset(options);
       return record.preset as any;
     });
@@ -734,7 +804,7 @@ describe('Atlas lifecycle runtime behavior', () => {
       });
       await render(width, height);
       expect(record.runtime.resize).toHaveBeenCalledTimes(1);
-      const shouldGoHome = props.homeOnResize && !('interactionMode' in props);
+      const shouldGoHome = props.homeOnResize;
       expect(record.runtime.goHome).toHaveBeenCalledTimes(shouldGoHome ? 1 : 0);
       if ('homeCover' in props) {
         const home = record.runtime.setHomePosition.mock.lastCall![0]!;
@@ -790,7 +860,7 @@ describe('Atlas lifecycle runtime behavior', () => {
 
     await act(async () => {
       root.render(
-        <Atlas width={300} height={200} unstable_noReconciler resourceTransitionKey="one">
+        <Atlas width={300} height={200} unstable_noReconciler readyResetKey="one" resourceTransitionKey="one">
           <React.Fragment />
         </Atlas>
       );
@@ -799,15 +869,22 @@ describe('Atlas lifecycle runtime behavior', () => {
 
     expect(createdPresets[0].runtime.setResourceTransitionKey).toHaveBeenLastCalledWith('one');
 
+    const runtime = createdPresets[0].runtime;
+    runtime.setResourceTransitionKey.mockImplementationOnce(() => {
+      runtime.resetReadyState('resource-transition-key-change');
+      return true;
+    });
     await act(async () => {
       root.render(
-        <Atlas width={300} height={200} unstable_noReconciler resourceTransitionKey="two">
+        <Atlas width={300} height={200} unstable_noReconciler readyResetKey="two" resourceTransitionKey="two">
           <React.Fragment />
         </Atlas>
       );
       await flush();
     });
 
-    expect(createdPresets[0].runtime.setResourceTransitionKey).toHaveBeenLastCalledWith('two');
+    expect(runtime.setResourceTransitionKey).toHaveBeenLastCalledWith('two');
+    expect(runtime.resetReadyState).toHaveBeenCalledTimes(1);
+    expect(runtime.resetReadyState).toHaveBeenCalledWith('resource-transition-key-change');
   });
 });

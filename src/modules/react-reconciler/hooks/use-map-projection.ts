@@ -3,6 +3,7 @@ import { createContext, useContext, type RefObject } from 'react';
 import type { MapBounds, MapProjection } from '../../maps/types';
 
 export type MapProjectionContextValue = {
+  camera?: import('../../maps/map-camera').MapCamera;
   bounds: MapBounds;
   width: number;
   height: number;

@@ -187,11 +187,17 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
   updateBoundingBox() {
     if (this.shape.type === 'none') return;
     const points = this.shape.points;
-    if (this.shape.points.length > 2) {
-      const x1 = Math.min(...points.map((p) => p[0]));
-      const y1 = Math.min(...points.map((p) => p[1]));
-      const x2 = Math.max(0, ...points.map((p) => p[0]));
-      const y2 = Math.max(0, ...points.map((p) => p[1]));
+    if (points.length > 0) {
+      let [x1, y1] = points[0];
+      let x2 = x1;
+      let y2 = y1;
+      for (let i = 1; i < points.length; i++) {
+        const [x, y] = points[i];
+        x1 = Math.min(x1, x);
+        y1 = Math.min(y1, y);
+        x2 = Math.max(x2, x);
+        y2 = Math.max(y2, y);
+      }
       this.boundingBox = {
         x: x1,
         y: y1,
@@ -204,7 +210,7 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
     this.boundingBox = null;
   }
 
-  intersects(pointer?: [number, number] | null): boolean {
+  intersects(pointer?: [number, number] | null, scale = 1): boolean {
     if (!pointer || this.shape.type === 'none') {
       return false;
     }
@@ -223,8 +229,22 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
       return false;
     }
 
-    // Outside the bounding box.
-    if (x < box.x || x > box.x + box.width || y < box.y || y > box.height + box.y) {
+    // Allow a small screen-space tolerance when picking an open line.
+    const tolerance = this.shape.open ? 4 / (Number.isFinite(scale) && scale > 0 ? scale : 1) : 0;
+    if (x < box.x - tolerance || x > box.x + box.width + tolerance || y < box.y - tolerance || y > box.height + box.y + tolerance) {
+      return false;
+    }
+
+    if (this.shape.open) {
+      for (let i = 1; i < points.length; i++) {
+        const [ax, ay] = points[i - 1];
+        const [bx, by] = points[i];
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lengthSquared = dx * dx + dy * dy;
+        const t = lengthSquared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lengthSquared)) : 0;
+        if ((x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2 <= tolerance ** 2) return true;
+      }
       return false;
     }
 
@@ -250,10 +270,10 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
     return inside;
   }
 
-  getAllPointsAt(target: Strand, aggregate: Strand): Paint[] {
+  getAllPointsAt(target: Strand, aggregate: Strand, scale = 1): Paint[] {
     if (target[3] - target[1] === 1 && target[4] - target[2] === 1) {
       // Clicked on a single point.
-      if (this.intersects([target[1], target[2]])) {
+      if (this.intersects([target[1], target[2]], scale)) {
         return [[this as any, this.points, aggregate]];
       }
       return [];
@@ -295,6 +315,7 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
           open: props.open,
         };
         this.updateBoundingBox();
+        didUpdate = true;
       } else {
         let newPoints = false;
         const len = props.points.length;
@@ -311,6 +332,7 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
             open: props.open,
           };
           this.updateBoundingBox();
+          didUpdate = true;
         }
       }
     }
@@ -328,9 +350,9 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
       this.props.interactive = props.interactive;
     }
 
-    if (props.open || props.open === false) {
+    if (this.shape.type === 'polygon' && (props.points || props.open !== undefined) && this.shape.open !== props.open) {
       didUpdate = true;
-      (this.shape as any).open = props.open;
+      this.shape.open = props.open;
     }
 
     if (props.style) {
@@ -376,6 +398,7 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
         props.style.outlineColor = this._parsed.outline.match[4];
       }
 
+      const previousStyle = this.props.style;
       this.props.style = props.style;
       // BC fix.
       if (props.backgroundColor && !this.props.style.backgroundColor) {
@@ -388,7 +411,7 @@ export class Geometry extends BaseObject<GeometryProps> implements SpacialConten
       }
 
       for (const prop of styleProps) {
-        if (this.props.style[prop] !== props.style[prop]) {
+        if (previousStyle?.[prop] !== props.style[prop]) {
           didUpdate = true;
           break;
         }

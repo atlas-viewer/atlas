@@ -1,3 +1,5 @@
+import { createTileKey } from '../shared/tile-key';
+import { mapPoint } from '../../core/container-geometry';
 import type { LayerContext } from '../comparison/geometry';
 import type { PaintSelectionOptions } from '../../world-objects/paint';
 import type { Strand } from '@atlas-viewer/dna';
@@ -15,8 +17,10 @@ import { buildCssFilter } from '../shared/build-css-filter';
 import type { AtlasImageLoadErrorEvent } from '../shared/image-load-events';
 import { getRetryDelayMs, type ImageLoadingConfig, resolveImageLoadingConfig } from '../shared/image-loading-config';
 import { ImageRequestPool, isImageRequestCancelledError } from '../shared/image-request-pool';
+import type { ImageResourceStore } from '../shared/image-resource-store';
 import type { AtlasWebGLFallbackEvent } from './types';
-import { isWebGLImageFastPathCandidate } from './webgl-eligibility';
+import { prepareWebGLComposition, projectComposedTile, type WebGLComposition } from './webgl-composition';
+import { isWebGLCompositionImageCandidate, isWebGLImageFastPathCandidate } from './webgl-eligibility';
 
 export type { AtlasWebGLFallbackEvent, AtlasWebGLFallbackReason } from './types';
 
@@ -25,8 +29,10 @@ export type WebGLRendererOptions = {
   onFatalImageError?: (event: AtlasWebGLFallbackEvent) => void;
   onImageError?: (event: AtlasImageLoadErrorEvent) => void;
   imageLoading?: Partial<ImageLoadingConfig>;
+  imageResourceStore?: ImageResourceStore;
   fallbackOnImageLoadError?: boolean;
   readiness?: 'first-meaningful-paint' | 'immediate';
+  maxTextureCacheBytes?: number;
 };
 
 type WebGLTileRequest = {
@@ -52,6 +58,7 @@ type WebGLTileLoadingState = {
   requestedAt?: number;
   skipFade?: boolean;
   fadeStartedAt?: number;
+  textureBytes?: number;
 };
 
 type InFlightTileLoad = {
@@ -70,8 +77,19 @@ type ScissorRect = {
   height: number;
 };
 
+type TextureCacheEntry = {
+  texture: WebGLTexture;
+  paint: SingleImage | TiledImage | ImageTexture | Box;
+  index?: number;
+  tileKey?: string;
+  bytes: number;
+};
+
+const DEFAULT_TEXTURE_CACHE_BYTES = 256 * 1024 * 1024;
+
 export class WebGLRenderer implements Renderer {
   readonly supportsViewportClip = true;
+  readonly supportsCompositionContext = true;
   canvas: HTMLCanvasElement;
   gl: WebGL2RenderingContext;
   options: WebGLRendererOptions;
@@ -184,6 +202,17 @@ export class WebGLRenderer implements Renderer {
   imagePaints = new Set<SingleImage | TiledImage>();
   requestGeneration = 0;
   private idle = false;
+  private contextLost = false;
+  private resetGeneration = 0;
+  private requestRender?: () => void;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryAt = Infinity;
+  textureCache = new Map<WebGLTexture, TextureCacheEntry>();
+  textureCacheBytes = 0;
+  activeTextures = new Set<WebGLTexture>();
+  webglHostPaints = new Set<SingleImage | TiledImage | ImageTexture | Box>();
+  maxTextureCacheBytes: number;
+  disposed = false;
   frameCounter = 0;
   pendingTileReveals = new Map<
     string,
@@ -194,8 +223,13 @@ export class WebGLRenderer implements Renderer {
     }
   >();
   activeLayerScissorRect: ScissorRect | undefined;
+  private activeComposition?: WebGLComposition;
+  private skipComposedLayer = false;
+  private compositionBuffer = new Float32Array(24);
   onContextLost = (event: Event) => {
     event.preventDefault();
+    this.contextLost = true;
+    this.reset();
     this.emitFatalImageError({
       reason: 'webgl-context-lost',
       error: event,
@@ -206,11 +240,13 @@ export class WebGLRenderer implements Renderer {
     this.canvas = canvas;
     this.rendererPosition = canvas.getBoundingClientRect();
     this.options = options || {};
+    this.maxTextureCacheBytes = Math.max(0, options?.maxTextureCacheBytes ?? DEFAULT_TEXTURE_CACHE_BYTES);
     this.imageLoadingConfig = resolveImageLoadingConfig(this.options.imageLoading);
     this.maxConcurrentTasks = this.imageLoadingConfig.maxConcurrentRequests;
     this.maxPrefetchPerFrame = this.imageLoadingConfig.maxPrefetchPerFrame;
     this.imageRequestPool = new ImageRequestPool({
       timeoutMs: this.imageLoadingConfig.timeoutMs,
+      resourceStore: this.options.imageResourceStore,
       crossOrigin: 'anonymous',
       useFetch: true,
       // Uploaded textures already retain the pixels needed for rendering.
@@ -307,6 +343,7 @@ export class WebGLRenderer implements Renderer {
   }
 
   isReady() {
+    if (this.contextLost || this.disposed) return false;
     if (this.isImmediateReadiness()) {
       return true;
     }
@@ -335,6 +372,9 @@ export class WebGLRenderer implements Renderer {
   private viewFlip = false;
 
   beforeFrame(world: World, delta: number, target: Strand, options: HookOptions) {
+    if (this.contextLost || this.disposed) return;
+    this.retryAt = Infinity;
+    this.activeTextures.clear();
     this.hasTilesFading = false;
     this.requiresRepaint = false;
     this.frameSawFastPathCandidate = false;
@@ -360,6 +400,8 @@ export class WebGLRenderer implements Renderer {
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
     this.gl.disable(this.gl.SCISSOR_TEST);
     this.activeLayerScissorRect = undefined;
+    this.activeComposition = undefined;
+    this.skipComposedLayer = false;
 
     this.gl.vertexAttribPointer(this.attributes.position, 2, this.gl.FLOAT, false, 0, 0);
     // Runtime coordinates are in CSS pixels, so keep shader resolution in CSS pixel space.
@@ -453,41 +495,40 @@ export class WebGLRenderer implements Renderer {
   }
 
   prepareLayer(paint: SpacialContent, points?: Strand, context?: LayerContext) {
+    if (this.contextLost || this.disposed) return;
     const clip = context?.viewportClip;
     this.gl.uniform4f(this.uniforms.comparison, clip?.normal.x || 0, clip?.normal.y || 0, clip?.distance || 0, clip ? (clip.side === 'first' ? 1 : -1) : 0);
     this.gl.uniform2f(this.uniforms.comparisonViewport, this.dpi, this.canvas.height);
     this.activeLayerScissorRect = undefined;
     this.gl.uniform1f(this.uniforms.viewClip, 0);
-    if ((this.viewRotation || this.viewFlip) && points && this.shouldClipLayerToBounds(paint)) {
-      const bounds = this.getBoundsFromPoints(points);
-      if (bounds) {
-        this.gl.uniform1f(this.uniforms.viewClip, 1);
-        this.gl.uniform2f(this.uniforms.clipMin, bounds.x, bounds.y);
-        this.gl.uniform2f(this.uniforms.clipMax, bounds.x + bounds.width, bounds.y + bounds.height);
+    const bounds = points && this.shouldClipLayerToBounds(paint) ? this.getBoundsFromPoints(points) : undefined;
+    this.activeComposition = undefined;
+    this.skipComposedLayer = false;
+    if (context?.composition) {
+      if (isWebGLCompositionImageCandidate(paint) && context.composition.opacity > 0 && paint.style?.opacity !== 0) {
+        this.activeComposition = prepareWebGLComposition(context.composition, bounds);
       }
-    } else if (points && this.shouldClipLayerToBounds(paint)) {
-      const bounds = this.getBoundsFromPoints(points);
-      if (bounds) {
-        const scissorRect = this.toScissorRect(bounds);
-        if (scissorRect) {
-          this.activeLayerScissorRect = scissorRect;
-          this.gl.enable(this.gl.SCISSOR_TEST);
-          this.gl.scissor(scissorRect.x, scissorRect.y, scissorRect.width, scissorRect.height);
-        } else {
-          this.gl.enable(this.gl.SCISSOR_TEST);
-          this.gl.scissor(0, 0, 0, 0);
-          this.activeLayerScissorRect = {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-          };
-        }
+      if (!this.activeComposition) {
+        this.skipComposedLayer = true;
+        return;
       }
+      // Clipping a convex polygon by a half-plane adds at most one vertex.
+      const capacity = (2 + this.activeComposition.edges.length) * 3 * 4;
+      if (this.compositionBuffer.length < capacity) this.compositionBuffer = new Float32Array(capacity);
+    } else if (bounds && (this.viewRotation || this.viewFlip)) {
+      this.gl.uniform1f(this.uniforms.viewClip, 1);
+      this.gl.uniform2f(this.uniforms.clipMin, bounds.x, bounds.y);
+      this.gl.uniform2f(this.uniforms.clipMax, bounds.x + bounds.width, bounds.y + bounds.height);
+    } else if (bounds) {
+      const scissorRect = this.toScissorRect(bounds) ?? { x: 0, y: 0, width: 0, height: 0 };
+      this.activeLayerScissorRect = scissorRect;
+      this.gl.enable(this.gl.SCISSOR_TEST);
+      this.gl.scissor(scissorRect.x, scissorRect.y, scissorRect.width, scissorRect.height);
     }
 
     if (!paint.__host || !paint.__host.webgl) {
-      if ((paint instanceof SingleImage || paint instanceof TiledImage) && isWebGLImageFastPathCandidate(paint, 0)) {
+      if ((paint instanceof SingleImage || paint instanceof TiledImage) &&
+          (this.activeComposition || isWebGLImageFastPathCandidate(paint, 0))) {
         this.createImageHost(paint);
       }
       if (paint instanceof ImageTexture) {
@@ -500,6 +541,7 @@ export class WebGLRenderer implements Renderer {
   }
 
   createTextureHost(paint: ImageTexture | Box) {
+    this.webglHostPaints.add(paint);
     paint.__host = paint.__host ? paint.__host : {};
 
     const gl = this.gl;
@@ -535,10 +577,19 @@ export class WebGLRenderer implements Renderer {
       width: paint.width,
       texture,
       lastImage,
+      dispose: () => {
+        const current = paint.__host?.webgl?.texture;
+        const entry = current && this.textureCache.get(current);
+        if (entry) this.releaseTexture(entry);
+        else if (current) this.gl.deleteTexture(current);
+        this.webglHostPaints.delete(paint);
+      },
     };
+    if (texture) this.registerTexture(texture, paint, undefined, lastImage?.source);
   }
 
   createImageHost(paint: SingleImage | TiledImage) {
+    this.webglHostPaints.add(paint);
     const textures = [...new Array(paint.points.length / 5)];
 
     paint.__host = paint.__host ? paint.__host : {};
@@ -557,8 +608,13 @@ export class WebGLRenderer implements Renderer {
           if (pending.paint === paint) this.pendingTileReveals.delete(key);
         }
         for (const index of [...paint.__host.webgl.loading]) this.removeLoadingIndex(paint, index);
-        for (const texture of textures) if (texture) this.gl.deleteTexture(texture);
+        for (const texture of textures) {
+          const entry = texture && this.textureCache.get(texture);
+          if (entry) this.releaseTexture(entry);
+          else if (texture) this.gl.deleteTexture(texture);
+        }
         this.imagePaints.delete(paint);
+        this.webglHostPaints.delete(paint);
       },
       isTileLoaded: (index: number) =>
         !!paint.__host.webgl.textures[index] &&
@@ -572,6 +628,7 @@ export class WebGLRenderer implements Renderer {
       tileState: {},
       lastLevelRendered: -1,
       onLoad: (index: number, image: any) => {
+        if (this.contextLost || this.disposed) return;
         const gl = this.gl;
         const texture = this.gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -586,6 +643,7 @@ export class WebGLRenderer implements Renderer {
             tileIndex: index,
             error,
           });
+          if (texture) gl.deleteTexture(texture);
           this.removeLoadingIndex(paint, index);
           return;
         }
@@ -594,7 +652,11 @@ export class WebGLRenderer implements Renderer {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.bindTexture(gl.TEXTURE_2D, null);
+        const previous = paint.__host.webgl.textures[index];
+        const oldEntry = previous && this.textureCache.get(previous);
+        if (oldEntry) this.releaseTexture(oldEntry);
         paint.__host.webgl.textures[index] = texture;
+        if (texture) this.registerTexture(texture, paint, index, image);
         paint.__host.webgl.loaded.push(index);
         paint.__host.webgl.loadedAt[index] = undefined;
         this.setTileState(paint, index, {
@@ -611,6 +673,118 @@ export class WebGLRenderer implements Renderer {
     };
   }
 
+  private createManagedTexture(): WebGLTexture {
+    const texture = this.gl.createTexture();
+    if (!texture) {
+      throw new Error('Cannot create texture');
+    }
+    this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
+    this.gl.pixelStorei(this.gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.LINEAR);
+    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
+    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
+    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  private getTextureBytes(paint: SingleImage | TiledImage | ImageTexture | Box, index?: number, source?: TexImageSource) {
+    const points = typeof index === 'number' ? paint.display?.points : undefined;
+    const pointIndex = (index ?? 0) * 5;
+    const fallbackWidth = points ? points[pointIndex + 3] - points[pointIndex + 1] : paint.width;
+    const fallbackHeight = points ? points[pointIndex + 4] - points[pointIndex + 2] : paint.height;
+    const width = source && (
+      'naturalWidth' in source ? source.naturalWidth :
+      'videoWidth' in source ? source.videoWidth :
+      'displayWidth' in source ? source.displayWidth : source.width
+    );
+    const height = source && (
+      'naturalHeight' in source ? source.naturalHeight :
+      'videoHeight' in source ? source.videoHeight :
+      'displayHeight' in source ? source.displayHeight : source.height
+    );
+    return Math.max(1, (width || fallbackWidth || 0) * (height || fallbackHeight || 0) * 4);
+  }
+
+  private registerTexture(
+    texture: WebGLTexture,
+    paint: SingleImage | TiledImage | ImageTexture | Box,
+    index?: number,
+    source?: TexImageSource
+  ) {
+    if (this.textureCache.has(texture)) return;
+    const tileKey = typeof index === 'number' ? this.getTileKey(paint as SingleImage | TiledImage, index) : undefined;
+    const bytes = this.getTextureBytes(paint, index, source);
+    this.textureCache.set(texture, { texture, paint, index, tileKey, bytes });
+    this.textureCacheBytes += bytes;
+  }
+
+  private touchTexture(texture: WebGLTexture) {
+    const entry = this.textureCache.get(texture);
+    if (entry) {
+      this.textureCache.delete(texture);
+      this.textureCache.set(texture, entry);
+    }
+    this.activeTextures.add(texture);
+  }
+
+  private evictTextures() {
+    for (const entry of this.textureCache.values()) {
+      if (this.textureCacheBytes <= this.maxTextureCacheBytes) break;
+      if (!this.activeTextures.has(entry.texture)) this.releaseTexture(entry);
+    }
+  }
+
+  private releaseTexture(entry: TextureCacheEntry) {
+    if (!this.textureCache.delete(entry.texture)) {
+      return;
+    }
+    this.textureCacheBytes = Math.max(0, this.textureCacheBytes - entry.bytes);
+    if (typeof this.gl.deleteTexture === 'function') {
+      this.gl.deleteTexture(entry.texture);
+    }
+    const host = entry.paint.__host?.webgl;
+    if (!host) {
+      return;
+    }
+    if (typeof entry.index !== 'number') {
+      if (host.texture === entry.texture) {
+        host.texture = undefined;
+        host.lastImage = undefined;
+      }
+      return;
+    }
+    if (host.textures?.[entry.index] === entry.texture) {
+      host.textures[entry.index] = undefined;
+    }
+    if (host.loaded) {
+      host.loaded = host.loaded.filter((index: number) => index !== entry.index);
+    }
+    if (host.loadedAt) {
+      host.loadedAt[entry.index] = undefined;
+    }
+    this.setTileState(entry.paint as SingleImage | TiledImage, entry.index, {
+      ...this.getTileState(entry.paint as SingleImage | TiledImage, entry.index),
+      state: 'idle',
+      fadeStartedAt: undefined,
+    });
+    if (entry.tileKey) {
+      this.pendingTileReveals.delete(entry.tileKey);
+    }
+  }
+
+  private releaseAllTextures() {
+    for (const entry of [...this.textureCache.values()]) {
+      this.releaseTexture(entry);
+    }
+    this.activeTextures.clear();
+    for (const paint of this.webglHostPaints) {
+      if (paint.__host?.webgl) {
+        delete paint.__host.webgl;
+      }
+    }
+    this.webglHostPaints.clear();
+  }
+
   removeLoadingIndex(paint: SpacialContent, index: number) {
     if (!paint.__host?.webgl?.loading) {
       return;
@@ -623,9 +797,7 @@ export class WebGLRenderer implements Renderer {
     }
   }
 
-  private getTileKey(paint: SingleImage | TiledImage, index: number): string {
-    return `${paint.id}::${paint.display.scale}::${index}`;
-  }
+  private readonly getTileKey = createTileKey();
 
   private nextRequestKey(tileKey: string): string {
     this.requestGeneration += 1;
@@ -670,7 +842,7 @@ export class WebGLRenderer implements Renderer {
   }
 
   private shouldSkipFade(tileState: WebGLTileLoadingState | undefined, now = performance.now()): boolean {
-    if (!tileState?.requestedAt) {
+    if (typeof tileState?.requestedAt !== 'number') {
       return false;
     }
     return now - tileState.requestedAt <= this.imageLoadingConfig.skipFadeIfLoadedWithinMs;
@@ -720,13 +892,12 @@ export class WebGLRenderer implements Renderer {
         const [tileKey, pending] = entries[cursor];
         const host = pending.paint.__host?.webgl;
         const state = this.getTileState(pending.paint, pending.index);
-        if (host?.loadedAt && state.state === 'decoded' && !host.loadedAt[pending.index]) {
+        if (host?.loadedAt && state.state === 'decoded' && host.loadedAt[pending.index] === undefined) {
           host.loadedAt[pending.index] = now;
           this.setTileState(pending.paint, pending.index, {
             ...state,
             skipFade: this.shouldSkipFade(state, now),
           });
-          this.requiresRepaint = true;
         }
         this.pendingTileReveals.delete(tileKey);
         cursor += 1;
@@ -837,7 +1008,7 @@ export class WebGLRenderer implements Renderer {
 
     const isRevealDeferred =
       this.getTileState(paint, index).state === 'decoded' &&
-      !paint.__host?.webgl?.loadedAt?.[index] &&
+      paint.__host?.webgl?.loadedAt?.[index] === undefined &&
       (this.imageLoadingConfig.revealDelayFrames > 0 || this.imageLoadingConfig.revealBatchWindowFrames > 0);
     if (isRevealDeferred) {
       return 0;
@@ -863,19 +1034,15 @@ export class WebGLRenderer implements Renderer {
     }
 
     const loadedAt = paint.__host?.webgl?.loadedAt?.[index];
-    if (loadedAt && (isActiveLayer || options.fadeFallbackTiles)) {
+    if (typeof loadedAt === 'number' && (isActiveLayer || options.fadeFallbackTiles)) {
       const tileState = this.getTileState(paint, index);
-      if (!tileState.fadeStartedAt) {
+      if (tileState.fadeStartedAt === undefined) {
         tileState.fadeStartedAt = now;
       }
       fadeAlpha = Math.min(fadeAlpha, Math.max(0, Math.min(1, (now - tileState.fadeStartedAt) / fadeMs)));
     }
 
     return fadeAlpha;
-  }
-
-  private getTileRequestKey(paint: SingleImage | TiledImage, index: number): string {
-    return `${paint.id}::${paint.display.scale}::${index}`;
   }
 
   private getCompositeOwner(paint?: SingleImage | TiledImage): unknown {
@@ -923,10 +1090,12 @@ export class WebGLRenderer implements Renderer {
     const tileState = this.getTileState(paint, index);
     const now = performance.now();
     if (tileState.nextRetryAt && tileState.nextRetryAt > now) {
+      if (!prefetch && tileState.state !== 'error') this.retryAt = Math.min(this.retryAt, tileState.nextRetryAt);
       return false;
     }
+    if (prefetch && !this.canPrefetchTexture(paint, index)) return false;
 
-    const key = this.getTileRequestKey(paint, index);
+    const key = tileKey;
     if (this.queuedTileRequestKeys.has(key)) {
       return false;
     }
@@ -955,8 +1124,12 @@ export class WebGLRenderer implements Renderer {
       prefetch,
     });
     this.queuedTileRequestKeys.add(key);
-    this.requiresRepaint = true;
     return true;
+  }
+
+  private canPrefetchTexture(paint: SingleImage | TiledImage, index: number) {
+    const bytes = this.getTileState(paint, index).textureBytes ?? this.getTextureBytes(paint, index);
+    return this.textureCacheBytes + bytes <= this.maxTextureCacheBytes;
   }
 
   private schedulePrefetchNeighbours(paint: TiledImage, index: number, priority: number) {
@@ -1003,14 +1176,15 @@ export class WebGLRenderer implements Renderer {
   }
 
   private processTileQueue() {
-    if (this.idle || !this.tileRequestQueue.length) {
+    if (this.idle || this.contextLost || this.disposed ||
+        this.loadingCount >= this.maxConcurrentTasks || !this.tileRequestQueue.length) {
       return;
     }
 
     this.tileRequestQueue.sort((a, b) => {
-      if (a.prefetch !== b.prefetch) {
-        return a.prefetch ? 1 : -1;
-      }
+      const aPrefetch = a.prefetch && !this.requiredTileKeys.has(a.tileKey);
+      const bPrefetch = b.prefetch && !this.requiredTileKeys.has(b.tileKey);
+      if (aPrefetch !== bPrefetch) return aPrefetch ? 1 : -1;
       const compositePriority = this.compareCompositeLoadPriority(a.paint, b.paint);
       if (compositePriority !== 0) {
         return compositePriority;
@@ -1036,6 +1210,11 @@ export class WebGLRenderer implements Renderer {
         continue;
       }
 
+      const visible = this.requiredTileKeys.has(next.tileKey);
+      if (next.prefetch && !visible && !this.canPrefetchTexture(next.paint, next.index)) {
+        this.setTileState(next.paint, next.index, { ...state, state: 'idle' });
+        continue;
+      }
       const texture = host.texture ? host.texture : host.textures?.[next.index];
       if (texture) {
         continue;
@@ -1052,10 +1231,16 @@ export class WebGLRenderer implements Renderer {
       });
       host.loading.push(next.index);
       this.loadingCount++;
-      this.requiresRepaint = true;
 
+      const generation = this.resetGeneration;
+      let settled = false;
       const consumerId = `${next.tileKey}::${next.requestKey}`;
-      const acquired = this.imageRequestPool.acquire(next.url, consumerId);
+      let acquired: Pick<ReturnType<ImageRequestPool['acquire']>, 'promise' | 'release'>;
+      try {
+        acquired = this.imageRequestPool.acquire(next.url, consumerId, next.prefetch && !visible ? 1 : 0);
+      } catch (error) {
+        acquired = { promise: Promise.reject(error), release: () => {} };
+      }
       this.inFlightImageLoads.set(next.tileKey, {
         tileKey: next.tileKey,
         requestKey: next.requestKey,
@@ -1068,16 +1253,27 @@ export class WebGLRenderer implements Renderer {
       acquired.promise
         .then((image) => {
           if (this.inFlightImageLoads.get(next.tileKey)?.requestKey !== next.requestKey) return;
+          settled = true;
           this.releaseInFlightTileLoad(next.tileKey, { silent: true });
           const currentState = this.getTileState(next.paint, next.index);
           if (currentState.lastRequestKey !== next.requestKey || currentState.state !== 'loading') {
             this.removeLoadingIndex(next.paint, next.index);
             return;
           }
+          if (next.prefetch && !this.requiredTileKeys.has(next.tileKey)) {
+            const textureBytes = this.getTextureBytes(next.paint, next.index, image);
+            const fits = this.textureCacheBytes + textureBytes <= this.maxTextureCacheBytes;
+            this.setTileState(next.paint, next.index, { ...currentState, textureBytes, state: fits ? 'loading' : 'idle' });
+            if (!fits) {
+              this.removeLoadingIndex(next.paint, next.index);
+              return;
+            }
+          }
           next.paint.__host?.webgl?.onLoad(next.index, image);
         })
         .catch((error) => {
           if (this.inFlightImageLoads.get(next.tileKey)?.requestKey !== next.requestKey) return;
+          settled = true;
           this.releaseInFlightTileLoad(next.tileKey, { silent: true });
           if (isImageRequestCancelledError(error)) {
             const cancelledState = this.getTileState(next.paint, next.index);
@@ -1138,13 +1334,15 @@ export class WebGLRenderer implements Renderer {
           }
         })
         .finally(() => {
+          if (!settled || generation !== this.resetGeneration) return;
           this.processTileQueue();
+          this.requestRender?.();
         });
     }
   }
 
   paint(paint: SpacialContent, index: number, x: number, y: number, width: number, height: number): void {
-    if (paint.type !== 'spacial-content') {
+    if (this.contextLost || this.disposed || this.skipComposedLayer || paint.type !== 'spacial-content') {
       return;
     }
     if (!paint.__host || !paint.__host.webgl) {
@@ -1152,9 +1350,14 @@ export class WebGLRenderer implements Renderer {
     }
 
     const imagePaint = paint instanceof SingleImage || paint instanceof TiledImage;
-    if (imagePaint && !isWebGLImageFastPathCandidate(paint, index)) {
+    const composition = this.activeComposition;
+    if (!composition && imagePaint && !isWebGLImageFastPathCandidate(paint, index)) {
       return;
     }
+    const vertexCount = composition
+      ? projectComposedTile(composition, { x, y, width, height }, paint.display.rotation || 0, this.compositionBuffer)
+      : 6;
+    if (!vertexCount) return;
     if (imagePaint) {
       this.frameSawFastPathCandidate = true;
     }
@@ -1162,6 +1365,10 @@ export class WebGLRenderer implements Renderer {
 
     if (paint.getTexture) {
       const newText = paint.getTexture();
+      if (!paint.__host.webgl.texture && newText?.source) {
+        paint.__host.webgl.texture = this.createManagedTexture();
+        this.registerTexture(paint.__host.webgl.texture, paint as ImageTexture, undefined, newText.source);
+      }
       if (newText && paint.__host.webgl.lastImage !== newText.hash && newText.source && !paint.__host.webgl.error) {
         try {
           const level = 0;
@@ -1170,6 +1377,13 @@ export class WebGLRenderer implements Renderer {
           const srcType = this.gl.UNSIGNED_BYTE;
           this.gl.bindTexture(this.gl.TEXTURE_2D, paint.__host.webgl.texture);
           this.gl.texImage2D(this.gl.TEXTURE_2D, level, internalFormat, srcFormat, srcType, newText.source);
+          const current = paint.__host.webgl.texture as WebGLTexture;
+          const previous = this.textureCache.get(current);
+          if (previous) {
+            this.textureCache.delete(current);
+            this.textureCacheBytes -= previous.bytes;
+          }
+          this.registerTexture(current, paint as ImageTexture, undefined, newText.source);
           paint.__host.webgl.lastImage = newText.hash;
         } catch (error) {
           paint.__host.webgl.error = error;
@@ -1183,12 +1397,17 @@ export class WebGLRenderer implements Renderer {
       }
     }
 
-    const texture = paint.__host.webgl.texture ? paint.__host.webgl.texture : paint.__host.webgl.textures[index];
+    const texture = paint.__host.webgl.texture || paint.__host.webgl.textures?.[index];
+    if (texture) this.touchTexture(texture);
     if (imagePaint && isActiveLayer) {
+      this.requiredTileKeys.add(this.getTileKey(paint, index));
       const canvasCenterX = this.gl.canvas.width / this.dpi / 2;
       const canvasCenterY = this.gl.canvas.height / this.dpi / 2;
-      const tileCenterX = x + width / 2;
-      const tileCenterY = y + height / 2;
+      let tileCenterX = x + width / 2;
+      let tileCenterY = y + height / 2;
+      if (composition) {
+        [tileCenterX, tileCenterY] = mapPoint(composition.transform, tileCenterX, tileCenterY);
+      }
       const priority = Math.hypot(tileCenterX - canvasCenterX, tileCenterY - canvasCenterY);
 
       if (!texture) {
@@ -1214,23 +1433,29 @@ export class WebGLRenderer implements Renderer {
       if (fadeAlpha < 1) {
         this.hasTilesFading = true;
       }
-      const alpha = baseAlpha * fadeAlpha * zoneVisibilityAlpha;
+      const alpha = baseAlpha * fadeAlpha * zoneVisibilityAlpha * (composition?.opacity ?? 1);
 
+      if (composition) {
+        const floatBytes = Float32Array.BYTES_PER_ELEMENT;
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffers.position);
+        this.gl.bufferData(this.gl.ARRAY_BUFFER, this.compositionBuffer, this.gl.STREAM_DRAW, 0, vertexCount * 4);
+        this.gl.vertexAttribPointer(this.attributes.position, 2, this.gl.FLOAT, false, 4 * floatBytes, 0);
+        this.gl.vertexAttribPointer(this.attributes.texCoord, 2, this.gl.FLOAT, false, 4 * floatBytes, 2 * floatBytes);
+      } else {
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffers.texCoord);
+        this.gl.vertexAttribPointer(this.attributes.texCoord, 2, this.gl.FLOAT, false, 0, 0);
+
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffers.position);
+        this.gl.vertexAttribPointer(this.attributes.position, 2, this.gl.FLOAT, false, 0, 0);
+        this.setRectangle(x, y, width, height);
+      }
       this.gl.enableVertexAttribArray(this.attributes.texCoord);
-
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffers.texCoord);
-      this.gl.enableVertexAttribArray(this.attributes.texCoord);
-      this.gl.vertexAttribPointer(this.attributes.texCoord, 2, this.gl.FLOAT, false, 0, 0);
-
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffers.position);
       this.gl.enableVertexAttribArray(this.attributes.position);
-      this.gl.vertexAttribPointer(this.attributes.position, 2, this.gl.FLOAT, false, 0, 0);
 
       this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
       this.gl.uniform1i(this.uniforms.texture, 0);
       this.gl.uniform1f(this.uniforms.alpha, alpha);
-      this.setRectangle(x, y, width, height);
-      this.gl.drawArrays(this.gl.TRIANGLES, 0, 6);
+      this.gl.drawArrays(this.gl.TRIANGLES, 0, vertexCount);
       if (!this.isImmediateReadiness() && imagePaint && alpha > 0) {
         this.firstMeaningfulPaint = true;
       }
@@ -1241,8 +1466,30 @@ export class WebGLRenderer implements Renderer {
     // no-op
   }
 
+  setInvalidate(invalidate?: () => void) {
+    this.requestRender = invalidate;
+    if (!invalidate) this.clearRetryTimer();
+  }
+
+  private clearRetryTimer() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+
+  private scheduleRetryFrame() {
+    this.clearRetryTimer();
+    if (!this.requestRender || !Number.isFinite(this.retryAt)) return;
+    this.retryTimer = setTimeout(() => this.requestRender?.(), Math.max(0, this.retryAt - performance.now()));
+  }
+
+  needsFrame(): boolean {
+    return !this.idle && !this.contextLost && !this.disposed && (
+      this.requiresRepaint || this.pendingTileReveals.size > 0 || this.hasTilesFading
+    );
+  }
+
   pendingUpdate(): boolean {
-    if (this.idle) return false;
+    if (this.idle || this.contextLost || this.disposed) return false;
     return (
       this.requiresRepaint ||
       this.tileRequestQueue.length > 0 ||
@@ -1258,8 +1505,11 @@ export class WebGLRenderer implements Renderer {
   }
 
   afterFrame() {
+    if (this.idle || this.contextLost || this.disposed) return;
     this.pruneStaleTileWork();
+    this.evictTextures();
     this.processTileQueue();
+    this.scheduleRetryFrame();
   }
 
   lastKnownScale = 1;
@@ -1386,6 +1636,8 @@ export class WebGLRenderer implements Renderer {
   }
 
   finishLayer() {
+    this.activeComposition = undefined;
+    this.skipComposedLayer = false;
     if (this.activeLayerScissorRect) {
       this.gl.disable(this.gl.SCISSOR_TEST);
       this.activeLayerScissorRect = undefined;
@@ -1430,6 +1682,7 @@ export class WebGLRenderer implements Renderer {
     if (this.idle === idle) return;
     this.idle = idle;
     if (idle) {
+      this.clearRetryTimer();
       this.requiredTileKeys.clear();
       this.requiredPrefetchTileKeys.clear();
       this.pruneStaleTileWork();
@@ -1439,11 +1692,13 @@ export class WebGLRenderer implements Renderer {
   }
 
   reset() {
+    this.resetGeneration++;
+    this.clearRetryTimer();
     for (const paint of this.imagePaints) {
       paint.__host?.webgl?.dispose?.();
       if (paint.__host) delete paint.__host.webgl;
     }
-    this.canvas.removeEventListener('webglcontextlost', this.onContextLost as EventListener);
+    this.releaseAllTextures();
     this.canvas.style.filter = 'none';
     this.framePrefetchCount = 0;
     this.loadingCount = 0;
@@ -1463,6 +1718,22 @@ export class WebGLRenderer implements Renderer {
     this.requestGeneration += 1;
     this.frameCounter = 0;
     this.frameSawFastPathCandidate = false;
+    this.activeComposition = undefined;
+    this.skipComposedLayer = false;
     this.firstMeaningfulPaint = this.isImmediateReadiness();
   }
+  /** Permanently release GPU objects and event listeners. */
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.setInvalidate(undefined);
+    this.reset();
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost as EventListener);
+    this.gl.deleteBuffer?.(this.buffers.position);
+    this.gl.deleteBuffer?.(this.buffers.texCoord);
+    this.gl.deleteProgram?.(this.program);
+    this.gl.deleteShader?.(this.fragmentShader);
+    this.gl.deleteShader?.(this.vertexShader);
+  }
+
 }

@@ -4,9 +4,15 @@ import { presetRegistry, registerPreset } from './registry';
 import { staticPreset, type StaticPresetName, type StaticPresetOptions } from './static-preset';
 import type { Preset } from './_types';
 
-registerPreset('default-preset', defaultPreset);
-registerPreset('static-preset', staticPreset);
-registerPreset('canvas-preset', canvasPreset);
+let registered = false;
+export function registerDefaultPresets() {
+  if (registered) return;
+  registered = true;
+  registerPreset('default-preset', defaultPreset);
+  registerPreset('static-preset', staticPreset);
+  registerPreset('canvas-preset', canvasPreset);
+}
+registerDefaultPresets();
 
 export const presets = presetRegistry as { [key in PresetNames]: (options: any) => Preset };
 

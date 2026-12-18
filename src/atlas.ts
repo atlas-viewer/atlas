@@ -1,27 +1,67 @@
-import { loadImageResource, loadIIIFImageResource } from './modules/iiif/image-resource';
+import {
+  createAnchor,
+  createPopup,
+  type AtlasAnchor,
+  type AtlasPopup,
+  type AtlasPopupOptions,
+  type AnchorOptions,
+} from './popup';
+import { layoutImages, type ImageLayoutOptions } from './image-layout';
+export type { TourChapter, TourState, ScrollOptions } from './camera-tour';
+import { observeInset, type InsetOptions } from './home-inset';
+export { observeInset, type InsetOptions } from './home-inset';
+export type { CameraMotion, CameraMoveOptions, CameraFitOptions } from './viewport-camera';
+import {
+  applyInitialView,
+  bindKeyboard,
+  type InitialView,
+  type KeyboardOptions,
+  type NavigatorOptions,
+} from './viewer-controls';
+export type { InitialView, KeyboardOptions, NavigatorOptions } from './viewer-controls';
+import { mountHomeNavigator } from './modules/navigator-renderer/attach-home-navigator';
+import { createCamera, type AtlasCamera } from './viewport-camera';
+export {
+  createCamera,
+  type AtlasCamera,
+  type CameraStop,
+  type CameraState,
+  type CameraDestination,
+  type CameraTour,
+  type TourOptions,
+  type TourPlayback,
+} from './viewport-camera';
+import { loadIIIFImageResource, type IIIFResourceOptions } from './modules/iiif/image-resource';
 import { BrowserEventManager } from './modules/browser-event-manager/browser-event-manager';
 import { CanvasRenderer, type CanvasRendererOptions } from './modules/canvas-renderer/canvas-renderer';
 import {
   popmotionController,
   type PopmotionControllerConfig,
 } from './modules/popmotion-controller/popmotion-controller';
+import { CompositeRenderer } from './modules/composite-renderer/composite-renderer';
+import type { Renderer } from './renderer/renderer';
 import { Runtime, type RuntimeOptions } from './renderer/runtime';
 import type { Projection } from './types';
 import { World } from './world';
 import { WorldObject } from './world-objects/world-object';
-import type { CompositeResourceProps } from './spacial-content/composite-resource';
-import type { SpacialContent } from './spacial-content/spacial-content';
+import type { ImageService } from '@iiif/presentation-3';
+import {
+  createImage,
+  placeImage,
+  type ImageDescriptor,
+  type ImagePlacement,
+  type CreateImageOptions,
+} from './create-image';
+export { createImage, type ImageDescriptor, type ImagePlacement, type CreateImageOptions } from './create-image';
 
 export type AtlasImageOptions = Omit<AtlasOptions, 'world'> & {
   /** Cancel loading before the viewer is created. Use destroy() after creation. */
   signal?: AbortSignal;
 };
 
-export type AtlasIIIFOptions = AtlasImageOptions & {
-  /** Image format supported by the service. Defaults to jpg. */
-  format?: string;
-  renderOptions?: CompositeResourceProps;
-};
+export type AtlasIIIFOptions = AtlasImageOptions &
+  Pick<IIIFResourceOptions, 'format' | 'renderOptions' | 'timeout' | 'fallback'>;
+export type AddIIIFOptions = ImagePlacement & IIIFResourceOptions;
 
 export type AtlasOptions = {
   /** An existing scene, or an empty world when omitted. */
@@ -30,6 +70,16 @@ export type AtlasOptions = {
   viewport?: Projection;
   /** Install pan, zoom, touch and scene events. Defaults to true. */
   interactive?: boolean;
+  /** Add a draggable overview in the viewer container. Requires a non-canvas host. */
+  navigator?: boolean | NavigatorOptions;
+  initialView?: InitialView;
+  motion?: RuntimeOptions['motion'];
+  /** Enable focused canvas shortcuts (+, −, Home and arrow keys). Defaults to interactive. */
+  keyboard?: boolean | KeyboardOptions;
+  /** Keep the center and CSS scale when resizing, including with an explicit viewport. */
+  preserveScaleOnResize?: boolean;
+  /** Optional scene overlay. Its lifecycle is owned by the viewer. */
+  overlayRenderer?: Renderer;
   /** Observe the element's CSS size. Defaults to true. */
   autoResize?: boolean;
   /** Initial size in CSS pixels; otherwise measured from the element. */
@@ -40,6 +90,11 @@ export type AtlasOptions = {
   /** Accessible name for the canvas. */
   label?: string;
   /** Padding in CSS pixels when fitting the scene. */
+  homePadding?: Runtime['homePaddingPx'];
+  maxOverZoom?: number;
+  frameMode?: RuntimeOptions['frameMode'];
+  dpi?: number;
+  /** Alias for homePadding. */
   homePaddingPx?: Runtime['homePaddingPx'];
   /** Canvas options. DPI defaults to window.devicePixelRatio. */
   rendererOptions?: CanvasRendererOptions;
@@ -47,7 +102,27 @@ export type AtlasOptions = {
   runtimeOptions?: Partial<RuntimeOptions>;
 };
 
+export type ViewerPopupOptions = Omit<AtlasPopupOptions, 'camera' | 'container'> & { container?: HTMLElement };
+export type ViewerAnchorOptions = AnchorOptions & { container?: HTMLElement };
+
 export type AtlasViewer = {
+  popup(options: ViewerPopupOptions): AtlasPopup;
+  anchor(element: HTMLElement, options: ViewerAnchorOptions): AtlasAnchor;
+  camera: AtlasCamera;
+  observeInset(element: HTMLElement, options: InsetOptions): () => void;
+  /** Register cleanup for an extension. The returned function disposes it early. */
+  onDestroy(cleanup: () => void): () => void;
+  addImages(
+    inputs: readonly (string | ImageDescriptor)[],
+    options?: ImageLayoutOptions & { signal?: AbortSignal }
+  ): Promise<WorldObject[]>;
+  addImage(input: ImageDescriptor): WorldObject;
+  addImage(url: string, options?: CreateImageOptions): Promise<WorldObject>;
+  addIIIF(input: string | ImageService, options?: AddIIIFOptions): Promise<WorldObject>;
+  remove(node: WorldObject): void;
+  batch<T>(callback: () => T): T;
+  /** Request one frame after external scene or buffer edits. */
+  invalidate(): void;
   canvas: HTMLCanvasElement;
   world: World;
   runtime: Runtime;
@@ -65,7 +140,7 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
   if (!element || typeof element.getBoundingClientRect !== 'function') {
     throw new TypeError('atlas() requires a container or canvas element');
   }
-  const dpi = options.rendererOptions?.dpi ?? window.devicePixelRatio ?? 1;
+  const dpi = options.dpi ?? options.rendererOptions?.dpi ?? window.devicePixelRatio ?? 1;
   const positive = (value: number, name: string) => {
     if (!Number.isFinite(value) || value <= 0) throw new RangeError(`${name} must be a positive finite number`);
     return value;
@@ -82,6 +157,8 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
   }
 
   const ownsCanvas = element.tagName.toLowerCase() !== 'canvas';
+  if (!ownsCanvas && options.navigator)
+    throw new Error('navigator requires a container. Use attachHomeNavigator with a separate canvas.');
   const canvas = ownsCanvas ? element.ownerDocument.createElement('canvas') : (element as HTMLCanvasElement);
   const original = {
     style: canvas.getAttribute('style'),
@@ -144,7 +221,7 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
           parentElement: canvas,
         })
       : undefined;
-    renderer = new CanvasRenderer(canvas, { ...options.rendererOptions, dpi });
+    renderer = new CanvasRenderer(canvas, { box: true, polygon: true, ...options.rendererOptions, dpi });
     const sizeCanvas = () => {
       canvas.width = Math.max(1, Math.round(width * dpi));
       canvas.height = Math.max(1, Math.round(height * dpi));
@@ -164,21 +241,32 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
     updateWorldSize();
     // Do not let a queued bounds change replace an explicit camera during Runtime's first frame.
     world.flushSubscriptions();
+    const runtimeOptions = { ...options.runtimeOptions };
+    if (options.motion !== undefined) runtimeOptions.motion = options.motion;
+    if (options.frameMode !== undefined) runtimeOptions.frameMode = options.frameMode;
+    if (options.maxOverZoom !== undefined) runtimeOptions.maxOverZoom = options.maxOverZoom;
     runtime = new Runtime(
-      renderer,
+      options.overlayRenderer ? new CompositeRenderer([renderer, options.overlayRenderer]) : renderer,
       world,
       { x: 0, y: 0, width, height, ...options.viewport, scale: 1 },
       [],
-      options.runtimeOptions
+      runtimeOptions
     );
     runtime.manualHomePosition = !!options.viewport;
-    runtime.setHomePaddingPx(options.homePaddingPx);
-    runtime.registerHook('useFrame', () => {
-      updateWorldSize();
-      world.flushSubscriptions();
-    });
-    if (options.viewport) runtime.setViewport(options.viewport);
-    else runtime.goHome();
+    runtime.setHomePaddingPx(options.homePadding ?? options.homePaddingPx);
+    runtime.registerHook(
+      'useFrame',
+      () => {
+        updateWorldSize();
+        world.flushSubscriptions();
+      },
+      { continuous: false }
+    );
+    if (options.viewport) {
+      runtime.setHomePosition(options.viewport);
+      runtime.setViewport(options.viewport);
+    } else runtime.goHome();
+    applyInitialView(runtime, options.initialView);
     // Runtime starts controllers in its constructor; attach ours after camera setup.
     if (controller) {
       runtime.stopControllers();
@@ -201,7 +289,21 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
         width = w;
         height = h;
         sizeCanvas();
-        if (!options.viewport) {
+        if (options.preserveScaleOnResize && hasSize) {
+          const rt = runtime!;
+          const center = rt.getViewportCenter();
+          const nextWidth = (rt.width * width) / oldWidth;
+          const nextHeight = (rt.height * height) / oldHeight;
+          rt.transitionManager.stopTransition();
+          rt.setViewport({
+            x: center.x - nextWidth / 2,
+            y: center.y - nextHeight / 2,
+            width: nextWidth,
+            height: nextHeight,
+          });
+          rt.renderer.resize(width, height);
+          rt.updateControllerPosition();
+        } else if (!options.viewport) {
           runtime!.resize(oldWidth, width, oldHeight, height);
           if (!hasSize) runtime!.goHome();
         }
@@ -227,7 +329,120 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
       else updateBounds();
     }
 
-    return {
+    const camera = createCamera(runtime);
+    const detachKeyboard = interactive ? bindKeyboard(canvas, runtime, options.keyboard) : undefined;
+    let detachNavigator: (() => void) | undefined;
+    const lifetime = new AbortController();
+    const ensureActive = () => {
+      if (destroyed) throw new Error('Viewer is disposed');
+    };
+    const loadOptions = <T extends CreateImageOptions>(settings: T) => ({
+      baseUrl: element.ownerDocument.baseURI,
+      crossOrigin: options.rendererOptions?.crossOrigin,
+      ...settings,
+      signal: settings.signal ? AbortSignal.any([lifetime.signal, settings.signal]) : lifetime.signal,
+    });
+    function appendImage(image: WorldObject) {
+      ensureActive();
+      world.appendChild(image);
+      return image;
+    }
+    function addImage(input: ImageDescriptor): WorldObject;
+    function addImage(url: string, settings?: CreateImageOptions): Promise<WorldObject>;
+    function addImage(input: string | ImageDescriptor, settings: CreateImageOptions = {}) {
+      if (typeof input !== 'string') return appendImage(createImage(input));
+      const config = loadOptions(settings);
+      return createImage(input, config).then((image) => {
+        config.signal.throwIfAborted();
+        return appendImage(image);
+      });
+    }
+    const onDestroy = (cleanup: () => void) => runtime!.onDispose(cleanup);
+    function mountOverlay<T extends AtlasPopup>(
+      node: HTMLElement,
+      container: HTMLElement | undefined,
+      create: (container: HTMLElement) => T
+    ): T {
+      ensureActive();
+      const host = container ?? (ownsCanvas ? element : canvas.parentElement);
+      if (!host) throw new Error('A detached canvas requires an overlay container');
+      if (node === canvas || node.contains(host)) throw new Error('Expected an independent HTML overlay element');
+      const parent = node.parentNode;
+      const next = node.nextSibling;
+      if (parent !== host) host.appendChild(node);
+      const restore = () => {
+        if (parent === host || node.parentNode !== host) return;
+        if (parent) parent.insertBefore(node, next?.parentNode === parent ? next : null);
+        else node.remove();
+      };
+      try {
+        const overlay = create(host);
+        const destroy = overlay.destroy;
+        overlay.destroy = onDestroy(() => {
+          destroy();
+          restore();
+        });
+        return overlay;
+      } catch (error) {
+        restore();
+        throw error;
+      }
+    }
+    const viewer: AtlasViewer = {
+      popup(settings) {
+        return mountOverlay(settings.element, settings.container, (container) =>
+          createPopup({ ...settings, camera, container })
+        );
+      },
+      anchor(node, settings) {
+        return mountOverlay(node, settings.container, (container) =>
+          createAnchor({ ...settings, element: node, camera, container })
+        );
+      },
+      onDestroy,
+      observeInset(node, settings) {
+        ensureActive();
+        return onDestroy(observeInset(runtime!, node, settings));
+      },
+      addImage,
+      async addImages(inputs, settings = {}) {
+        ensureActive();
+        const controller = new AbortController();
+        const config = loadOptions({
+          signal: settings.signal ? AbortSignal.any([settings.signal, controller.signal]) : controller.signal,
+        });
+        try {
+          const images = await Promise.all(
+            inputs.map(async (input) => (typeof input === 'string' ? createImage(input, config) : createImage(input)))
+          );
+          config.signal.throwIfAborted();
+          const offsets = layoutImages(images, settings);
+          return world.batch(() =>
+            images.map((image, index) => {
+              image.translate(offsets[index].x, offsets[index].y);
+              return appendImage(image);
+            })
+          );
+        } finally {
+          controller.abort();
+        }
+      },
+      async addIIIF(input, settings = {}) {
+        const config = loadOptions(settings);
+        const resource = await loadIIIFImageResource(input, config);
+        config.signal.throwIfAborted();
+        return appendImage(placeImage(resource, settings));
+      },
+      remove(node) {
+        ensureActive();
+        world.removeChild(node);
+      },
+      batch(callback) {
+        ensureActive();
+        return world.batch(callback);
+      },
+      camera,
+      invalidate: () => runtime!.updateNextFrame(),
       canvas,
       world,
       runtime,
@@ -237,6 +452,9 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        lifetime.abort();
+        detachNavigator?.();
+        detachKeyboard?.();
         observer?.disconnect();
         window.removeEventListener('scroll', updateBounds, true);
         window.removeEventListener('resize', resizeFromWindow);
@@ -245,6 +463,9 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
         restoreCanvas();
       },
     };
+    if (options.navigator)
+      detachNavigator = mountHomeNavigator(viewer, element, options.navigator === true ? undefined : options.navigator);
+    return viewer;
   } catch (error) {
     observer?.disconnect();
     em?.stop();
@@ -255,18 +476,13 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
   }
 }
 
-function mountImage(
-  element: HTMLElement,
-  content: SpacialContent,
-  size: { width: number; height: number },
-  options: AtlasImageOptions
-): AtlasViewer {
+export type AtlasImageViewer = AtlasViewer & { image: WorldObject };
+
+function mountImage(element: HTMLElement, image: WorldObject, options: AtlasImageOptions): AtlasImageViewer {
   options.signal?.throwIfAborted();
   const world = new World();
-  const object = WorldObject.createWithProps({ id: content.id, ...size });
-  object.appendChild(content);
-  world.appendChild(object);
-  return atlas(element, { ...options, world });
+  world.appendChild(image);
+  return Object.assign(atlas(element, { ...options, world }), { image });
 }
 
 /** Open a plain image, discovering its dimensions. Rejects on load failure or cancellation. */
@@ -274,20 +490,26 @@ atlas.image = async function (
   element: HTMLElement,
   url: string,
   options: AtlasImageOptions = {}
-): Promise<AtlasViewer> {
-  const resource = await loadImageResource(url, {
+): Promise<AtlasImageViewer> {
+  const image = await createImage(url, {
     signal: options.signal,
     crossOrigin: options.rendererOptions?.crossOrigin,
   });
-  return mountImage(element, resource.content, resource, options);
+  return mountImage(element, image, options);
 };
 
-/** Open an IIIF Image API 2/3 service URL or info.json without constructing a scene by hand. */
-atlas.iiif = async function (element: HTMLElement, url: string, options: AtlasIIIFOptions = {}): Promise<AtlasViewer> {
-  const resource = await loadIIIFImageResource(url, {
+/** Open an IIIF Image API 2/3 service URL, info.json or previously loaded metadata. */
+atlas.iiif = async function (
+  element: HTMLElement,
+  input: string | ImageService,
+  options: AtlasIIIFOptions = {}
+): Promise<AtlasImageViewer> {
+  const resource = await loadIIIFImageResource(input, {
     ...options,
     crossOrigin: options.rendererOptions?.crossOrigin,
     baseUrl: element.ownerDocument.baseURI,
   });
-  return mountImage(element, resource.content, resource, options);
+  return mountImage(element, placeImage(resource), options);
 };
+export type { FitTarget } from './core/scene-bounds';
+export { layoutImages, type ImageLayoutOptions, type ImageFitOptions } from './image-layout';

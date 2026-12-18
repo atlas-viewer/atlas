@@ -102,7 +102,7 @@ export function hasStylesDefaults(): HasStyles {
 const borderRegexCache: any = {};
 
 export function stylesDidUpdate(a: _BoxStyle | null, b: _BoxStyle | null) {
-  if (!a !== b) {
+  if (a !== b) {
     if ((!a && b) || (a && !b)) {
       return true;
     } else {

@@ -12,12 +12,13 @@ import { Zone } from '../../world-objects/zone';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
 import { CompositeResource } from '../../spacial-content/composite-resource';
+import cameraMotion from '../../../ios/Tests/Fixtures/camera-motion.json';
 
 class MockRenderer implements Renderer {
   beforeFrame(): void {}
   paint(): void {}
   afterFrame(): void {}
-  getScale(): number {
+  getScale(_width: number, _height: number): number {
     return 1;
   }
   prepareLayer(): void {}
@@ -55,6 +56,28 @@ function createWorldObject(props: { id: string; x: number; y: number; width: num
 }
 
 describe('zone core and runtime zone navigation', () => {
+  test('animated Home follows the shared viewport motion fixture', () => {
+    const {
+      scene, viewer, start, homeSampleMilliseconds, homeSampleScale, homeSampleTolerance,
+      homeDurationMilliseconds, homeScale,
+    } = cameraMotion;
+    const renderer: Renderer = new MockRenderer();
+    renderer.getScale = (width, height) => Math.min(viewer.width / width, viewer.height / height);
+    renderer.getRendererScreenPosition = () => ({
+      x: 0, y: 0, top: 0, left: 0, width: viewer.width, height: viewer.height,
+    });
+    const runtime = new Runtime(renderer, new World(scene.width, scene.height), {
+      ...viewer, x: 0, y: 0, scale: 1,
+    });
+    runtime.stop();
+    runtime.setViewport(start);
+    runtime.transitionManager.goToRegion(runtime.getHomeTarget());
+    runtime.transitionManager.runTransition(runtime.target, homeSampleMilliseconds);
+    expect(Math.abs(runtime.getScaleFactor() - homeSampleScale)).toBeLessThan(homeSampleTolerance);
+    runtime.transitionManager.runTransition(runtime.target, homeDurationMilliseconds - homeSampleMilliseconds);
+    expect(runtime.getScaleFactor()).toBeCloseTo(homeScale, 6);
+  });
+
   test('resizing after a completed zoom does not replay the zoom on every resize', () => {
     const runtime = new Runtime(
       new ResponsiveRenderer(),

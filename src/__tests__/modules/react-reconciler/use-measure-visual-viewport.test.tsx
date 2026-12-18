@@ -1,12 +1,13 @@
 /** @vitest-environment happy-dom */
 import React, { useEffect } from 'react';
-import { act } from 'react-dom/test-utils';
+import { act, setupActEnvironment } from '../../helpers/react-act';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
 import { useMeasure } from '../../../utility/use-measure';
 
+setupActEnvironment();
+
 test('visual viewport resize and scroll refresh container measurements and clean up', async () => {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const viewport = new EventTarget();
   const add = vi.spyOn(viewport, 'addEventListener');
   const remove = vi.spyOn(viewport, 'removeEventListener');

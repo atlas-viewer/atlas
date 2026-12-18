@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "noEmit": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/core.ts",
+    "src/iiif.ts",
+    "src/maps.ts",
+    "src/standalone.ts",
+    "src/canvas.ts",
+    "src/react.ts",
+    "src/allmaps.ts",
+    "src/scene.ts",
+    "src/comparison.ts",
+    "src/annotations.ts",
+    "src/polygon-editor.ts",
+    "src/polygon-editor-react.ts",
+    "src/map.ts",
+    "src/renderers.ts",
+    "src/diagnostics.ts"
+  ]
+}
