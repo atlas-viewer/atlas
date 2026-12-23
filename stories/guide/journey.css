@@ -104,7 +104,7 @@
 .journey-controls input {
   min-width: 30px;
   flex: 1;
-  accent-color: var(--green);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .journey-controls .lens {
@@ -119,9 +119,10 @@
   width: 30px;
   height: 30px;
 }
-.journey-controls .journey-play {
+.journey-controls button.journey-play {
+  min-height: 38px;
   color: white;
-  background: var(--green);
+  background: var(--accent);
   width: 84px;
   border-radius: 6px;
   padding: 7px 0;
@@ -154,17 +155,6 @@
   .journey-controls {
     gap: 6px;
   }
-}
-.credit .journey-links {
-  display: flex;
-  flex-flow: row wrap;
-  gap: 8px 18px;
-  align-items: center;
-  justify-content: flex-end;
-}
-.credit .journey-links a {
-  white-space: nowrap;
-  font-size: 12px;
 }
 .journey .host {
   isolation: isolate;

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { examples } from './examples';
 import { Listing } from './Source';
 import { Icon } from './icons';
@@ -15,8 +15,17 @@ const topics = [
         <h3>Install Atlas</h3>
         <pre>npm install @atlas-viewer/atlas</pre>
         <p>
-          Use the standalone entry point for a plain JavaScript application. For JSX, install React and React DOM in
-          your app. Use @atlas-viewer/atlas/canvas for 2D scenes. The main entry also registers WebGL, DOM, map and
+          Use the standalone entry point for plain JavaScript. For JSX, install the reconciler that matches your React
+          and React DOM versions, including when upgrading from Atlas v3.
+        </p>
+        <pre>{`# React 19.2 or later in 19.x
+npm install react-reconciler@~0.33.0
+# React 18.3.1
+npm install react-reconciler@0.29.2
+# React 18.2.0
+npm install react-reconciler@0.29.0`}</pre>
+        <p>
+          Use @atlas-viewer/atlas/canvas for 2D scenes. The main entry also registers WebGL, DOM, map and
           comparison components.
         </p>
         <h3>Give the viewer some space</h3>
@@ -314,12 +323,16 @@ export default function Docs({ topic }: { topic?: string }) {
   const entry = topics.find((item) => item.id === topic) || topics[0];
   const story = examples.find((item) => item.id === entry.example)!;
   const next = topics[topics.indexOf(entry) + 1];
+  const nav = useRef<HTMLElement>(null);
   useEffect(() => {
     document.title = entry.title + ' · Atlas docs';
+    // Topics scroll sideways on small screens. Keep the current one in view without moving the page.
+    const active = nav.current?.querySelector<HTMLElement>('[aria-current]');
+    if (active) nav.current!.scrollLeft = active.offsetLeft - 20;
   }, [entry]);
   return (
     <main className="docs">
-      <nav aria-label="Documentation">
+      <nav ref={nav} aria-label="Documentation">
         <h2>Developer docs</h2>
         {topics.map((item) => (
           <a key={item.id} href={'#docs/' + item.id} aria-current={entry === item ? 'page' : undefined}>

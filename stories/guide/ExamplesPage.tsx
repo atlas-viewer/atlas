@@ -8,6 +8,8 @@ import { landscapes, openScene } from './scene';
 import { ZoomControls, Tool, Dial } from './Controls';
 import { PolygonTools, type Editor } from './PolygonTools';
 import { Icon } from './icons';
+import { creditFor } from './credits';
+import { details } from './fuji-at-sea';
 
 const Journey = lazy(() => import('./Journey'));
 const Source = lazy(() => import('./Source'));
@@ -71,7 +73,7 @@ function Stage({ story }: { story: Example }) {
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [focus]);
-  const fit = (name: string, rect: (typeof stops)[number] | (typeof landscapes)[number]) => {
+  const fit = (name: string, rect: (typeof stops)[number] | (typeof landscapes)[number] | (typeof details)[number]) => {
     select(name);
     camera?.fit(rect, {
       padding: 28,
@@ -161,9 +163,9 @@ function Stage({ story }: { story: Example }) {
             Align prints
           </label>
         )}
-        {story.id === 'regions' && (
+        {(story.id === 'regions' || story.id === 'hokusai') && (
           <div className="choices">
-            {stops.map((stop) => (
+            {(story.id === 'regions' ? stops : details).map((stop) => (
               <button key={stop.name} aria-pressed={detail === stop.name} onClick={() => fit(stop.name, stop)}>
                 {stop.name}
               </button>
@@ -233,9 +235,7 @@ export default function Examples() {
     (s.title + ' ' + s.group + ' ' + s.art.artist).toLowerCase().includes(query.trim().toLowerCase())
   );
   const middleEarth = story.id === 'middle-earth' || story.id === 'frodo';
-  const museum = story.id === 'iiif';
-  const isMap = story.group === 'Maps';
-  const art = story.art;
+  const credit = creditFor(story);
   const next = examples[(examples.indexOf(story) + 1) % examples.length];
   return (
     <div className="shell">
@@ -324,42 +324,24 @@ export default function Examples() {
           )}
           <footer className="credit">
             <div>
-              <strong>{story.id === 'collection' ? 'La Grande Jatte & Venice' : art.title}</strong>
+              <strong>{credit.title}</strong>
               <span>
-                {story.id === 'collection' ? 'Georges Seurat and J. M. W. Turner' : art.artist + ' · ' + art.date}
+                {credit.byline}
+                {credit.rights && <small>{credit.rights}</small>}
               </span>
             </div>
-            {middleEarth ? (
-              <div className="journey-links">
-                <a href="./middle-earth/manifest.json" target="_blank" rel="noreferrer">
-                  IIIF manifest
+            <div className="links">
+              {credit.links.map(({ label, href }) => (
+                <a key={label} target="_blank" rel="noreferrer" href={href}>
+                  {label}
                 </a>
-                <a href="./middle-earth/image/info.json" target="_blank" rel="noreferrer">
-                  Image API
-                </a>
-                <a href="./middle-earth/credits.html" target="_blank" rel="noreferrer">
-                  Credits
-                </a>
+              ))}
+              {middleEarth && (
                 <a href={story.id === 'frodo' ? '#middle-earth' : '#frodo'}>
-                  {story.id === 'frodo' ? 'Map only' : 'Follow Frodo'} →
+                  {story.id === 'frodo' ? 'Map only' : 'Follow Frodo'}
                 </a>
-              </div>
-            ) : (
-              <a
-                target="_blank"
-                rel="noreferrer"
-                href={
-                  isMap
-                    ? 'https://annotations.allmaps.org/maps/a9458d2f895dcdfb'
-                    : museum
-                    ? 'https://harvardartmuseums.org/collections/object/299843'
-                    : 'https://www.metmuseum.org/art/collection/search/' + art.id
-                }
-              >
-                {isMap ? 'Allmaps' : museum ? 'Harvard Art Museums' : 'The Met'}
-                <Icon name="link" size={15} />
-              </a>
-            )}
+              )}
+            </div>
           </footer>
           <a className="next" href={'#' + next.id}>
             <span>Next example</span>

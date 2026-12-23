@@ -3,6 +3,7 @@ import { fujiPoints, fujiRegion, shapes } from './fuji';
 import { waveTour } from './wave-tour';
 import { mapExamples } from './map-examples';
 import { works, service, landmarks } from './collection';
+import { fujiAtSea, details, service as fujiService } from './fuji-at-sea';
 
 // Use public URLs in copied examples so they work outside the Vite build.
 const met = 'https://images.metmuseum.org/CRDImages/';
@@ -76,6 +77,10 @@ if (!element) throw new Error('Missing viewer element')
 ${body}`;
 }
 
+function region({ x, y, width, height }: { x: number; y: number; width: number; height: number }) {
+  return `{ x: ${x}, y: ${y}, width: ${width}, height: ${height} }`;
+}
+
 function angleControl(label: string, initial: number, limit: number) {
   return `const angle = document.createElement('input')
 angle.type = 'range'
@@ -122,6 +127,38 @@ export function Portrait() {
 const viewer = await atlas.iiif(element, service, {
   maxOverZoom: 5
 })`,
+  },
+  {
+    group: 'Essentials',
+    id: 'hokusai',
+    title: 'IIIF with a preview',
+    art: fujiAtSea,
+    icon: 'layers',
+    hint: 'A small preview fills the frame while tiles arrive. Choose a detail to bring in the finer ones.',
+    alternate: `import { AtlasAuto, AtlasImage, ImageService, useCamera } from '@atlas-viewer/atlas'
+
+const service = '${fujiService}'
+const birds = ${region(details[0])}
+
+export function FujiAtSea() {
+  const camera = useCamera()
+  return <>
+    <button onClick={() => camera.fit(birds, { padding: 24, duration: 1200 })}>Spray and birds</button>
+    <button onClick={() => camera.home()}>Whole page</button>
+    <AtlasAuto width="100%" height={500} camera={camera} maxOverZoom={3}>
+      <AtlasImage src={service + '/full/1487,/0/default.jpg'} width={5946} height={4824} />
+      <ImageService id={service} />
+    </AtlasAuto>
+  </>
+}`,
+    code: `const service = '${fujiService}'
+
+const viewer = atlas(element, { maxOverZoom: 3 })
+viewer.addImage({ src: service + '/full/1487,/0/default.jpg', width: 5946, height: 4824 })
+await viewer.addIIIF(service)
+
+// Frame the birds, in image pixels.
+await viewer.camera.fit(${region(details[0])}, { padding: 24, duration: 1200 })`,
   },
   {
     group: 'Essentials',

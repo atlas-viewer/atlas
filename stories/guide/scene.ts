@@ -5,8 +5,9 @@ import { AtlasContainer, atlas, SingleImage, World, type AtlasViewer, type Atlas
 import { works, service, landmarks } from './collection';
 import { fujiPoints, fujiRegion, pixelArea } from './fuji';
 import type { Example } from './examples';
+import { cloth, openFujiAtSea } from './fuji-at-sea';
 
-export const paper = '#e9e9e5';
+export const paper = '#eceded';
 export const landscapes = [works.park, works.venice].map((art, i) => ({
   art,
   x: i ? works.park.width + 60 : 0,
@@ -67,6 +68,16 @@ export async function openScene(
       signal,
       navigator: true,
       initialView: { zoom: 2.8, origin: { x: story.art.width * 0.35, y: story.art.height * 0.35 } },
+    });
+  }
+  if (story.id === 'hokusai') {
+    report('IIIF · 5,946 × 4,824');
+    return openFujiAtSea(atlas, element, {
+      ...options,
+      signal,
+      background: cloth,
+      maxOverZoom: 3,
+      onUnavailable: () => report('Preview only · service unavailable'),
     });
   }
   if (story.id === 'iiif') {

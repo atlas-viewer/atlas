@@ -48,6 +48,15 @@ function App() {
       >
         {page === 'home' ? <Home /> : page === 'docs' ? <Docs topic={route.split('/')[1]} /> : <Examples />}
       </Suspense>
+      {page !== 'examples' && (
+        <footer className="foot">
+          <span>Atlas is free and open source under the MIT License.</span>
+          <a href="#examples">Examples</a>
+          <a href="#docs">Docs</a>
+          <a href="./lab.html">Development stories</a>
+          <a href="https://github.com/atlas-viewer/atlas">GitHub</a>
+        </footer>
+      )}
     </>
   );
 }

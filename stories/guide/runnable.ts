@@ -36,11 +36,11 @@ export async function exampleDocument(key: string, source: string, download = fa
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Atlas · ${key}</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#edeee9;color:#172922;font:14px system-ui}
+*{box-sizing:border-box}body{margin:0;background:#eceded;color:#1b1c20;font:14px system-ui}
 #viewer{height:calc(100dvh - 52px);min-height:300px;position:relative}
-button,label,body>input{margin:6px 0 6px 8px;font:inherit;accent-color:#176956}
-button{background:white;color:inherit;border:1px solid #cbd8d3;border-radius:6px;padding:7px 12px;cursor:pointer}
-button:hover,button[aria-pressed=true]{background:#d9eee4}
+button,label,body>input{margin:6px 0 6px 8px;font:inherit;accent-color:#1f4a7c}
+button{background:white;color:inherit;border:1px solid #d3d6dc;border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:#e6edf6}
 </style>
 <body><div id="viewer"></div>
 <script type="text/plain" id="example-source">${escapeScript(source)}</script>

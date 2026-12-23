@@ -3,7 +3,7 @@ body:has(dialog[open]) {
 }
 dialog {
   border: 0;
-  box-shadow: 0 24px 90px #12201a55;
+  box-shadow: 0 24px 90px #1b1c2055;
   padding: 0;
   width: min(1160px, 95vw);
   max-width: 96vw;
@@ -12,7 +12,7 @@ dialog {
   color: inherit;
 }
 dialog::backdrop {
-  background: #10211dc2;
+  background: #1b1c20b8;
 }
 dialog article {
   display: flex;
@@ -34,8 +34,8 @@ dialog header button {
   flex-direction: column;
   min-height: 0;
   flex: 1;
-  background: #142923;
-  color: #e0f3e9;
+  background: #1d1e23;
+  color: #e7e8ec;
 }
 .languages,
 .listing footer {
@@ -46,7 +46,7 @@ dialog header button {
   gap: 4px 14px;
 }
 .languages {
-  background: #1d3932;
+  background: #26282e;
   padding: 0 22px;
   min-height: 52px;
 }
@@ -56,20 +56,20 @@ dialog header button {
 }
 .languages [role='tab'] {
   border-radius: 0;
-  color: #aec4bc;
+  color: #a9acb6;
   padding: 14px 2px;
   border-bottom: 2px solid transparent;
   font-size: 14px;
 }
 .languages button:hover {
-  background: #25493f;
+  background: #34363e;
 }
 .languages [aria-selected='true'] {
   color: white;
-  border-color: #86e3be;
+  border-color: #9dc1ee;
 }
 .listing :focus-visible {
-  outline: 2px solid #86e3be;
+  outline: 2px solid #9dc1ee;
   outline-offset: -2px;
 }
 .screen {
@@ -85,27 +85,27 @@ dialog header button {
 }
 .screen details {
   margin: 18px 0;
-  border-left: 2px solid #679c8b;
+  border-left: 2px solid #5d7ba1;
   padding-left: 12px;
 }
 .screen summary {
   cursor: pointer;
-  background: #203e35;
+  background: #2a2c33;
   padding: 7px 12px;
   border-radius: 5px;
   font: 13px/1.7 ui-monospace, monospace;
-  color: #bde5d5;
+  color: #c9d6e8;
 }
 .screen summary small {
   margin-left: 12px;
-  color: #abcdbe;
+  color: #9498a3;
 }
 .screen details[open] summary {
   margin-bottom: 12px;
 }
 .listing footer {
-  color: #576761;
-  background: #f6f8f7;
+  color: #5b5f68;
+  background: #f5f6f8;
   font-size: 13px;
   padding: 14px 22px;
 }
@@ -151,17 +151,17 @@ dialog header button {
   font-size: 13px;
   min-height: 36px;
   padding: 6px 10px;
-  color: #d4e9e2;
+  color: #e7e8ec;
 }
 .source-actions [aria-pressed='true'] {
-  background: #35554c;
+  background: #3b3e47;
 }
 .runner {
   flex: 1;
   display: grid;
   place-items: center;
-  background: #edeee9;
-  color: #1d3932;
+  background: #eceded;
+  color: #26282e;
 }
 .runner iframe {
   width: 100%;
