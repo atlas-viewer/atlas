@@ -53,8 +53,8 @@ test('Canvas and DOM share the camera, input canvas, and scene across switches',
   world.appendChild(group);
   const { host, render, onRendererChange } = setup({ renderer: 'canvas', world });
   const { runtime, canvas, camera } = viewer;
-  camera.zoomBy(2);
-  camera.rotateBy(30);
+  camera.zoomBy(2, { duration: 0 });
+  camera.rotateBy(30, { duration: 0 });
   const snapshot = camera.read();
   const buffer = image.__host.canvas;
   viewer.setRenderer('dom');

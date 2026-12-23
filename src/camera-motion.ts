@@ -15,6 +15,7 @@ export type CameraMotion =
 export type CameraMoveOptions = {
   /** World-space pivot for zoom and rotation. */
   origin?: { x: number; y: number };
+  /** Override the default transition in milliseconds. Use 0 for an immediate move. */
   duration?: number;
   easing?: Easing;
 };
@@ -28,8 +29,7 @@ export function prefersReducedMotion(motion?: CameraMotion) {
 
 export function resolveMotion(motion: CameraMotion | undefined, action: Action, options: CameraMoveOptions = {}) {
   const settings = motion || undefined;
-  // Historically only region fits animated by default.
-  const duration = options.duration ?? settings?.[action] ?? (settings || action === 'fit' ? defaults[action] : 0);
+  const duration = options.duration ?? settings?.[action] ?? defaults[action];
   if (!Number.isFinite(duration) || duration < 0) throw new RangeError('Duration must be finite and non-negative');
   const curve = options.easing ?? settings?.easing ?? (action === 'zoom' ? 'easeOutCubic' : 'easeInOutSine');
   const easing = typeof curve === 'function' ? curve : easingFunctions[curve];

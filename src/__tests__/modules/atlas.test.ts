@@ -379,18 +379,18 @@ test('camera snapshots, relative zoom and point conversion survive rotation and 
   world.appendChild(WorldObject.createWithProps({ id: 'sheet', width: 1600, height: 1200 }));
   const { camera, runtime, invalidate } = create(host(), { world, interactive: false, rendererOptions: { dpi: 2 } });
   const initial = camera.read();
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   expect(camera.read().scaleFactor).toBeCloseTo(initial.scaleFactor * 2);
   expect(initial.viewport.width).toBe(1600);
-  camera.rotateBy(37);
+  camera.rotateBy(37, { duration: 0 });
   const point = { x: 124, y: 97 };
   const projected = camera.toScreen(camera.toWorld(point));
   expect(projected.x).toBeCloseTo(point.x);
   expect(projected.y).toBeCloseTo(point.y);
   expect(() => camera.zoomBy(0)).toThrow(RangeError);
   expect(() => camera.fit({ x: 0, y: 0, width: -1, height: 1 })).toThrow(RangeError);
-  camera.rotateBy(-37);
-  camera.home();
+  camera.rotateBy(-37, { duration: 0 });
+  camera.home({ duration: 0 });
   expect(camera.read().viewport).toEqual(initial.viewport);
   runtime.pendingUpdate = false;
   invalidate();
@@ -410,9 +410,9 @@ test('animated button presses accumulate and rotation preserves the zoomed cente
   expect(camera.read().scaleFactor).toBeLessThan(1);
   runtime.transitionManager.runTransition(runtime.target, 150);
   expect(camera.read().scaleFactor).toBeCloseTo(1);
-  camera.zoomBy(2, { x: 760, y: 565 });
+  camera.zoomBy(2, { x: 760, y: 565 }, { duration: 0 });
   const zoomed = camera.read();
-  camera.rotateBy(35);
+  camera.rotateBy(35, { duration: 0 });
   expect(camera.read().center).toEqual(zoomed.center);
   expect(camera.read().scaleFactor).toBeCloseTo(2);
   camera.home({ duration: 500 });
@@ -425,7 +425,7 @@ test('overview uses its own CSS scale and keeps the grab point while dragging', 
   const world = new World();
   world.appendChild(WorldObject.createWithProps({ id: 'sheet', width: 1600, height: 1200 }));
   const viewer = create(host(), { world, interactive: false });
-  viewer.camera.zoomBy(4);
+  viewer.camera.zoomBy(4, { duration: 0 });
   const canvas = document.createElement('canvas');
   Object.assign(canvas, { width: 400, height: 300, setPointerCapture: vi.fn() });
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30, width: 200, height: 150 } as DOMRect);
@@ -502,10 +502,11 @@ test('focused keyboard controls follow rotation, respect browser shortcuts and d
   expect(press('+')).toBe(false);
   runtime.transitionManager.runTransition(runtime.target, 400);
   expect(camera.read().scaleFactor).toBeCloseTo(0.35);
-  camera.zoomBy(2);
-  camera.rotateBy(90);
+  camera.zoomBy(2, { duration: 0 });
+  camera.rotateBy(90, { duration: 0 });
   const previous = camera.read().center;
   expect(press('ArrowRight')).toBe(false);
+  runtime.transitionManager.runTransition(runtime.target, 250);
   const next = camera.read().center;
   expect(next.x).toBeCloseTo(previous.x);
   expect(next.y).toBeCloseTo(previous.y - 64 / 0.7);
@@ -537,11 +538,11 @@ test('zooming out to a padded home preserves the caption inset even with a point
   const { camera, runtime } = create(host(), { world, homePaddingPx: { bottom: 90 }, interactive: false });
   expect(camera.isHome()).toBe(true);
   const scale = camera.read().scaleFactor;
-  camera.zoomBy(0.5);
+  camera.zoomBy(0.5, { duration: 0 });
   expect(camera.read().scaleFactor).toBeCloseTo(scale, 3);
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   expect(camera.isHome()).toBe(false);
-  camera.zoomBy(0.25, { x: 0, y: 0 });
+  camera.zoomBy(0.25, { x: 0, y: 0 }, { duration: 0 });
   expect(camera.isHome()).toBe(true);
   expect(camera.toScreen({ x: 800, y: 1200 }).y).toBeCloseTo(210);
   const oversized = runtime.target.slice();
@@ -571,18 +572,18 @@ test('instant Home, animated Home, and animated zoom-out share the exact padded 
 
   expectHome();
   const homeScale = camera.read().scaleFactor;
-  camera.zoomBy(2);
-  camera.home();
+  camera.zoomBy(2, { duration: 0 });
+  camera.home({ duration: 0 });
   expectHome();
   expect(camera.read().scaleFactor).toBeCloseTo(homeScale, 12);
 
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   camera.home({ duration: 300 });
   runtime.transitionManager.runTransition(runtime.target, 300);
   expectHome();
   expect(camera.read().scaleFactor).toBeCloseTo(homeScale, 12);
 
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   camera.zoomBy(0.1, undefined, { duration: 300 });
   runtime.transitionManager.runTransition(runtime.target, 300);
   expectHome();
@@ -594,7 +595,7 @@ test('an animated Home retargets after caption and viewport resizes', () => {
   world.appendChild(WorldObject.createWithProps({ id: 'sheet', width: 1600, height: 1200 }));
   const viewer = create(host(), { world, homePaddingPx: { bottom: 70 }, interactive: false });
   const { camera, runtime } = viewer;
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   camera.home({ duration: 400 });
   runtime.transitionManager.runTransition(runtime.target, 100);
 
@@ -606,7 +607,7 @@ test('an animated Home retargets after caption and viewport resizes', () => {
     12
   );
 
-  camera.zoomBy(2);
+  camera.zoomBy(2, { duration: 0 });
   camera.home({ duration: 400 });
   runtime.transitionManager.runTransition(runtime.target, 100);
   viewer.resize(600, 360);

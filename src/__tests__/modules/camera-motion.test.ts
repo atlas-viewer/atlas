@@ -41,6 +41,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test('camera commands animate by default without viewer motion settings', async () => {
+  const { camera, tick } = scene();
+  const zoom = camera.zoomBy(2);
+  expect(camera.read().zoom).toBeCloseTo(1);
+  tick(160);
+  expect(camera.read().zoom).toBeGreaterThan(1);
+  expect(camera.read().zoom).toBeLessThan(2);
+  tick(160);
+  expect(await zoom).toBe(true);
+  expect(camera.read().zoom).toBeCloseTo(2);
+
+  const pan = camera.panBy(25, 0);
+  tick(125);
+  expect(camera.read().center.x).toBeCloseTo(825);
+  tick(125);
+  expect(await pan).toBe(true);
+
+  const rotation = camera.rotateBy(90);
+  tick(125);
+  expect(camera.read().rotation).toBeCloseTo(45);
+  tick(125);
+  expect(await rotation).toBe(true);
+
+  const home = camera.home();
+  tick(300);
+  expect(camera.isHome()).toBe(false);
+  tick(300);
+  expect(await home).toBe(true);
+  expect(camera.isHome()).toBe(true);
+});
+
 test('absolute zoom uses the fitted scale and animated pan uses world coordinates', async () => {
   const { camera, tick } = scene({ zoom: 100, easing: 'linear' });
   const first = camera.zoomTo(2);
@@ -62,7 +93,7 @@ test('absolute zoom uses the fitted scale and animated pan uses world coordinate
 test('rotation follows a world pivot, then pans along rotated screen axes', async () => {
   const { camera, tick } = scene();
   const origin = { x: 760, y: 565 };
-  await camera.zoomBy(2, { origin });
+  await camera.zoomBy(2, { origin, duration: 0 });
   const initial = camera.toScreen(origin);
   const rotation = camera.rotateTo(90, { duration: 400, origin, easing: 'linear' });
   tick(200);
@@ -127,9 +158,9 @@ test('reduced motion is checked at command time and respects an explicit opt out
 
 test('empty viewers keep a finite camera before their first image loads', async () => {
   const { camera, tick } = scene(undefined, true);
-  await camera.zoomTo(2);
+  await camera.zoomTo(2, { duration: 0 });
   expect(camera.read().zoom).toBeCloseTo(2);
-  await camera.zoomBy(0.25);
+  await camera.zoomBy(0.25, { duration: 0 });
   expect(camera.read().zoom).toBeCloseTo(1);
   const home = camera.home({ duration: 100 });
   tick(100);

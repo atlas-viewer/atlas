@@ -90,15 +90,16 @@ npm install react-reconciler@0.29.0`}</pre>
             milliseconds. Await the result to tell completion (true) from interruption (false).
           </dd>
           <dt>camera.home()</dt>
-          <dd>Return to the fitted view, keeping the rotation. Supply a duration for an animated return.</dd>
+          <dd>Return to the fitted view, keeping the rotation.</dd>
           <dt>camera.setHomePadding(insets)</dt>
           <dd>
             Reserve CSS pixels on individual sides. A zoomed reader keeps their location when a panel changes size.
           </dd>
         </dl>
         <p>
-          Pass <code>{'motion={{ fit: 900, zoom: 300 }}'}</code> to AtlasAuto to customise durations. Use motion=false
-          for immediate moves. Atlas respects reduced motion by default.
+          Camera moves animate by default and respect reduced motion. Pass <code>{'motion={{ fit: 900, zoom: 300 }}'}</code>{' '}
+          to AtlasAuto to customise durations. Use <code>{'camera.zoomBy(2, { duration: 0 })'}</code> for one immediate
+          move or <code>{'motion={false}'}</code> for the whole viewer.
         </p>
         <h3>Measure a caption</h3>
       </>

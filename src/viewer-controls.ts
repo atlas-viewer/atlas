@@ -41,16 +41,15 @@ export function bindKeyboard(node: HTMLElement, runtime: Runtime, options: boole
   function key(e: KeyboardEvent) {
     if (e.target !== node || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || runtime.mode !== 'explore')
       return;
-    const instant = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     switch (e.key) {
       case '+':
       case '=':
       case '-':
-        camera.zoomBy(e.key === '-' ? 1 / zoomStep : zoomStep, undefined, { duration: instant ? 0 : 320 });
+        camera.zoomBy(e.key === '-' ? 1 / zoomStep : zoomStep);
         break;
       case 'Home':
       case '0':
-        camera.home({ duration: instant ? 0 : 600 });
+        camera.home();
         break;
       case 'ArrowLeft':
         camera.panBy(-panStep, 0);
