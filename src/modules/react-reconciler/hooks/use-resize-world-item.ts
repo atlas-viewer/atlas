@@ -1,235 +1,205 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
 import { Box } from '../../../objects/box';
 import { useMode } from './use-mode';
-import { useWorldEvent } from './use-world-event';
 import { useRuntime } from './use-runtime';
-import { useFrame } from './use-frame';
-import { useCanvasPosition } from './use-canvas-position';
-import { getRatio } from '../utility/get-ratio';
-import { useModifierKeys } from './use-modifier-keys';
+import { useAtlas } from './use-atlas';
+import { useIsomorphicLayoutEffect } from '../utility/react';
+import type { Projection } from '../../../types';
 
-export const useResizeWorldItem = (
-  props: { x: number; y: number; width: number; height: number; maintainAspectRatio?: boolean; aspectRatio?: number },
-  onSave: (item: { x: number; y: number; width: number; height: number }) => void
-) => {
+export type ResizeDirection =
+  | 'translate'
+  | 'north-west'
+  | 'north-east'
+  | 'south-east'
+  | 'south-west'
+  | 'north'
+  | 'south'
+  | 'east'
+  | 'west';
+
+export type ResizeHandleProps = {
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  style: { touchAction: 'none' };
+};
+
+type Start = ReactPointerEvent<HTMLElement> | ReactMouseEvent<HTMLElement> | ReactTouchEvent<HTMLElement>;
+type Input = PointerEvent | MouseEvent | TouchEvent;
+type Point = Pick<MouseEvent, 'clientX' | 'clientY'>;
+/** Adjust the preview and commit in the same coordinate space as the input rectangle. */
+export type ResizeConstraint = (region: Projection, direction: ResizeDirection) => Projection;
+type Options = Projection & { maintainAspectRatio?: boolean; aspectRatio?: number; constrain?: ResizeConstraint };
+
+function resize(rect: Options, direction: ResizeDirection, dx: number, dy: number, event: Input): Projection {
+  if (direction === 'translate') return { x: dx, y: dy, width: rect.width, height: rect.height };
+  const west = direction.includes('west'),
+    east = direction.includes('east');
+  const north = direction.includes('north'),
+    south = direction.includes('south');
+  const centered = event.altKey && !rect.maintainAspectRatio;
+  const factor = centered ? 2 : 1;
+  let width = rect.width + (east ? dx : west ? -dx : 0) * factor;
+  let height = rect.height + (south ? dy : north ? -dy : 0) * factor;
+  if ((rect.maintainAspectRatio || event.shiftKey) && (east || west) && (north || south)) {
+    const ratio = rect.aspectRatio ?? rect.width / rect.height;
+    if (Number.isFinite(ratio) && ratio > 0) {
+      const w = Math.min(Math.abs(width), Math.abs(height) * ratio);
+      width = (Math.sign(width) || 1) * w;
+      height = ((Math.sign(height) || 1) * w) / ratio;
+    }
+  }
+  const left = centered ? (rect.width - width) / 2 : west ? rect.width - width : 0;
+  const top = centered ? (rect.height - height) / 2 : north ? rect.height - height : 0;
+  return {
+    x: Math.min(left, left + width),
+    y: Math.min(top, top + height),
+    width: Math.abs(width) || 1,
+    height: Math.abs(height) || 1,
+  };
+}
+
+export const useResizeWorldItem = (props: Options, onSave: (item: Projection) => void) => {
   const mode = useMode();
   const runtime = useRuntime();
-  const canvasPosition = useCanvasPosition();
-  const resizeMode = useRef<string>();
+  const preset = useAtlas();
+  const surface = preset?.canvas ?? preset?.container;
   const portalRef = useRef<Box | null>(null);
-  const mouseStart = useRef<{ x: number; y: number } | undefined>();
+  const active = useRef<{ cancel: () => void; move: (event: Input) => void }>();
   const [isEditing, setIsEditing] = useState(false);
-  const isEditingRef = useRef(false);
+  const save = useRef(onSave);
+  const constrain = useRef(props.constrain);
+  useIsomorphicLayoutEffect(() => {
+    save.current = onSave;
+    constrain.current = props.constrain;
+  }, [onSave, props.constrain]);
+  useIsomorphicLayoutEffect(
+    () => () => active.current?.cancel(),
+    [surface, runtime, mode, props.x, props.y, props.width, props.height]
+  );
 
-  const cardinalDeltas = useRef({ north: 0, south: 0, east: 0, west: 0 });
-  const keys = useModifierKeys();
-
+  // Keep the original entry point for consumers binding mouse and touch separately.
   const mouseEvent = useCallback(
-    (direction: string) => (e: any) => {
-      isEditingRef.current = true;
-      setIsEditing(true);
-      if (canvasPosition && runtime) {
-        const { top, left } = canvasPosition;
-        const current = runtime.viewerToWorld(e.pageX - left, e.pageY - top);
-        mouseStart.current = { x: current.x, y: current.y };
-        resizeMode.current = direction;
+    (direction: ResizeDirection) => (event: Start) => {
+      if (!surface || !runtime || mode !== 'sketch' || active.current) return;
+      if ('button' in event && event.button !== 0) return;
+      const target = event.currentTarget;
+      const win = target.ownerDocument.defaultView;
+      if (!win) return;
+      const touch = 'touches' in event ? event.changedTouches[0] : undefined;
+      const id = 'pointerId' in event ? event.pointerId : undefined;
+      const family = id !== undefined ? 'pointer' : touch ? 'touch' : 'mouse';
+      if ('touches' in event && !touch) return;
+      event.preventDefault();
+      function world(point: Point) {
+        const { left, top } = surface!.getBoundingClientRect();
+        return runtime!.viewerToWorld(point.clientX - left, point.clientY - top);
       }
-    },
-    [canvasPosition, runtime]
-  );
-
-  const aspectRatio = useMemo(() => {
-    // Calculate aspect ratio.
-    return props.width / props.height;
-  }, [props.width, props.height]);
-
-  const constrainToAspectRatio = useCallback(
-    (deltas: { north: number; south: number; east: number; west: number }) => {
-      const hasDeltas = Math.abs(deltas.north - deltas.south + (deltas.east - deltas.west));
-      if (!hasDeltas) return;
-
-      const xDelta = -deltas.west + deltas.east;
-      const yDelta = -deltas.north + deltas.south;
-
-      const originalWidth = props.width + xDelta;
-      const originalHeight = props.height + yDelta;
-
-      const newAspectRatio = originalWidth / originalHeight;
-
-      if (newAspectRatio >= aspectRatio) {
-        // too wide
-        const width = originalHeight * aspectRatio;
-        const margin = originalWidth - width; // reduce by this amount.
-        const [eastRatio, westRatio] = getRatio(deltas.east, deltas.west);
-
-        deltas.west = deltas.west + margin * westRatio;
-        deltas.east = deltas.east - margin * eastRatio;
-      } else {
-        // too tall
-        const height = originalWidth / aspectRatio;
-        const margin = originalHeight - height; // reduce by this amount.
-        const [northRatio, southRatio] = getRatio(deltas.north, deltas.south);
-
-        deltas.north = deltas.north + margin * northRatio;
-        deltas.south = deltas.south - margin * southRatio;
-      }
-    },
-    [props.width, props.height, aspectRatio]
-  );
-
-  useFrame(() => {
-    if (mouseStart && runtime) {
-      runtime.updateNextFrame();
-    }
-  });
-
-  useEffect(() => {
-    if (runtime) {
-      runtime.updateNextFrame();
-    }
-  }, [runtime, isEditing]);
-
-  const onPointerMoveCallback = useCallback(
-    (e: any) => {
-      if (!runtime || !canvasPosition || runtime.mode !== 'sketch') return;
-
-      const { top, left } = canvasPosition;
-      const position = runtime.viewerToWorld(e.pageX - left, e.pageY - top);
-      const box = portalRef.current;
-
-      const alt = !props.maintainAspectRatio && keys.current.alt;
-      const shift = !alt && keys.current.shift && resizeMode.current?.indexOf('-') !== -1;
-
-      // Take co-ordinates, clamp constraints, update
-      if (
-        resizeMode.current === 'translate' ||
-        resizeMode.current === 'east' ||
-        resizeMode.current === 'north-east' ||
-        resizeMode.current === 'south-east'
+      const origin = world('touches' in event ? event.changedTouches[0] : event);
+      const initial = { ...props };
+      const listeners: Array<() => void> = [];
+      function listen<K extends keyof WindowEventMap>(
+        target: EventTarget,
+        name: K,
+        fn: (e: WindowEventMap[K]) => void,
+        options?: AddEventListenerOptions
       ) {
-        cardinalDeltas.current.east = position.x - (mouseStart.current ? mouseStart.current.x : 0);
-        if (alt) {
-          cardinalDeltas.current.west = -cardinalDeltas.current.east;
+        target.addEventListener(name, fn as EventListener, options);
+        listeners.push(() => target.removeEventListener(name, fn as EventListener));
+      }
+      const paint = ({ x, y, width, height }: Projection) => {
+        const box = portalRef.current;
+        if (box) {
+          box.points.set([1, x, y, x + width, y + height]);
+          box.__owner.value?.invalidateLayerSelection();
         }
-      }
-      if (
-        resizeMode.current === 'translate' ||
-        resizeMode.current === 'west' ||
-        resizeMode.current === 'north-west' ||
-        resizeMode.current === 'south-west'
-      ) {
-        cardinalDeltas.current.west = position.x - (mouseStart.current ? mouseStart.current.x : 0);
-        if (alt) {
-          cardinalDeltas.current.east = -cardinalDeltas.current.west;
-        }
-      }
-      if (
-        resizeMode.current === 'translate' ||
-        resizeMode.current === 'north' ||
-        resizeMode.current === 'north-east' ||
-        resizeMode.current === 'north-west'
-      ) {
-        cardinalDeltas.current.north = position.y - (mouseStart.current ? mouseStart.current.y : 0);
-        if (alt) {
-          cardinalDeltas.current.south = -cardinalDeltas.current.north;
-        }
-      }
-      if (
-        resizeMode.current === 'translate' ||
-        resizeMode.current === 'south' ||
-        resizeMode.current === 'south-west' ||
-        resizeMode.current === 'south-east'
-      ) {
-        cardinalDeltas.current.south = position.y - (mouseStart.current ? mouseStart.current.y : 0);
-        if (alt) {
-          cardinalDeltas.current.north = -cardinalDeltas.current.south;
-        }
-      }
-
-      if (props.maintainAspectRatio || shift) {
-        constrainToAspectRatio(cardinalDeltas.current);
-      }
-
-      if (box) {
-        const dX1 = cardinalDeltas.current.west;
-        const dY1 = cardinalDeltas.current.north;
-        const dX2 = props.width + cardinalDeltas.current.east;
-        const dY2 = props.height + cardinalDeltas.current.south;
-
-        box.points[1] = Math.min(dX1, dX2);
-        box.points[2] = Math.min(dY1, dY2);
-        box.points[3] = Math.max(dX1, dX2);
-        box.points[4] = Math.max(dY1, dY2);
-        box.__owner.value?.invalidateLayerSelection();
-
         runtime.updateNextFrame();
+      };
+      function position(e: Input) {
+        if (active.current?.cancel !== cancel) return;
+        const point =
+          'changedTouches' in e ? Array.from(e.changedTouches).find((p) => p.identifier === touch?.identifier) : e;
+        if (!point || ('pointerId' in e && id !== undefined && e.pointerId !== id)) return;
+        const next = world(point);
+        const region = resize(initial, direction, next.x - origin.x, next.y - origin.y, e);
+        if (!constrain.current) return region;
+        const constrained = constrain.current(
+          { ...region, x: initial.x + region.x, y: initial.y + region.y },
+          direction
+        );
+        return { ...constrained, x: constrained.x - initial.x, y: constrained.y - initial.y };
+      }
+      const release = () => {
+        active.current = undefined;
+        for (const detach of listeners) detach();
+        if (id !== undefined && target.hasPointerCapture?.(id)) target.releasePointerCapture(id);
+        setIsEditing(false);
+      };
+      const cancel = () => {
+        if (active.current?.cancel !== cancel) return;
+        release();
+        paint({ ...initial, x: 0, y: 0 });
+      };
+      const move = (e: Input) => {
+        const next = position(e);
+        if (!next) return;
+        if (e.cancelable) e.preventDefault();
+        paint(next);
+      };
+      const finish = (e: Input) => {
+        const next = position(e);
+        if (!next) return;
+        if (runtime.mode !== 'sketch') return cancel();
+        release();
+        paint(next);
+        save.current({ ...next, x: initial.x + next.x, y: initial.y + next.y });
+      };
+      active.current = { cancel, move };
+      setIsEditing(true);
+      listen(win, 'blur', cancel);
+      listen(win, 'keydown', (e) => {
+        if (e.key === 'Escape') cancel();
+      });
+      if (family === 'pointer') {
+        const lost = (e: PointerEvent) => {
+          if (e.pointerId === id) cancel();
+        };
+        listen(target, 'lostpointercapture', lost);
+        listen(win, 'pointermove', move);
+        listen(win, 'pointerup', finish);
+        listen(win, 'pointercancel', lost);
+        try {
+          target.setPointerCapture?.(id!);
+        } catch {
+          /* Window listeners still track this pointer. */
+        }
+      } else if (family === 'touch') {
+        listen(win, 'touchmove', move, { passive: false });
+        listen(win, 'touchend', finish);
+        listen(win, 'touchcancel', (e) => {
+          if (!e.changedTouches.length || Array.from(e.changedTouches).some((p) => p.identifier === touch?.identifier))
+            cancel();
+        });
+      } else {
+        listen(win, 'mousemove', move);
+        listen(win, 'mouseup', finish);
       }
     },
-    [runtime, props.width, props.height, props.maintainAspectRatio, canvasPosition]
+    [surface, runtime, mode, props.width, props.height, props.x, props.y, props.maintainAspectRatio, props.aspectRatio]
   );
 
-  useWorldEvent('mousemove', onPointerMoveCallback, [props.width, props.height, canvasPosition]);
-  useWorldEvent('pointermove', onPointerMoveCallback, [props.width, props.height, canvasPosition]);
-
-  const windowPointerUp = useRef<() => void>();
-
-  useEffect(() => {
-    windowPointerUp.current = () => {
-      if (isEditingRef.current) {
-        const dX1 = cardinalDeltas.current.west;
-        const dY1 = cardinalDeltas.current.north;
-        const dX2 = props.width + cardinalDeltas.current.east;
-        const dY2 = props.height + cardinalDeltas.current.south;
-
-        const x1 = Math.min(dX1, dX2);
-        const y1 = Math.min(dY1, dY2);
-        const x2 = Math.max(dX1, dX2);
-        const y2 = Math.max(dY1, dY2);
-
-        const realSize = {
-          x: (props.x || 0) + x1,
-          y: (props.y || 0) + y1,
-          width: x2 - x1 || 1,
-          height: y2 - y1 || 1,
-        };
-        if (props.maintainAspectRatio) {
-          // @todo apply aspect ratio here.
-          onSave(realSize);
-        } else {
-          onSave(realSize);
-        }
-
-        resizeMode.current = undefined;
-        mouseStart.current = undefined;
-        cardinalDeltas.current.east = 0;
-        cardinalDeltas.current.west = 0;
-        cardinalDeltas.current.north = 0;
-        cardinalDeltas.current.south = 0;
-        isEditingRef.current = false;
-        setIsEditing(false);
-      }
-    };
-  }, [onSave, props.height, props.width, props.x, props.y]);
-
-  useEffect(() => {
-    const cb = () => {
-      if (windowPointerUp.current) {
-        windowPointerUp.current();
-      }
-    };
-    window.addEventListener('pointerup', cb);
-    window.addEventListener('touchend', cb);
-    return () => {
-      window.removeEventListener('pointerup', cb);
-      window.removeEventListener('touchend', cb);
-    };
-  }, []);
-
-  return {
-    portalRef,
-    mode,
-    mouseEvent,
-    onPointerMoveCallback,
-    isEditing,
-  };
+  const getHandleProps = useCallback(
+    (direction: ResizeDirection): ResizeHandleProps => ({
+      onPointerDown: mouseEvent(direction),
+      style: { touchAction: 'none' },
+    }),
+    [mouseEvent]
+  );
+  const onPointerMoveCallback = useCallback((e: PointerEvent) => active.current?.move(e), []);
+  return { portalRef, mode, mouseEvent, onPointerMoveCallback, isEditing, getHandleProps };
 };

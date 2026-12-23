@@ -53,20 +53,16 @@ export function RegionHighlight({
       onSave={saveCallback}
       maintainAspectRatio={maintainAspectRatio}
       disableCardinalControls={disableCardinalControls}
-    >
-      <box
-        interactive={interactive}
-        onContextMenu={(e) => {
-          e.preventDefault();
-        }}
-        onClick={(e) => {
+      highlight={{
+        style,
+        interactive,
+        onContextMenu: (e) => e.preventDefault(),
+        onClick: (e) => {
           e.preventDefault();
           e.stopPropagation();
           onClick(region);
-        }}
-        target={{ x: 0, y: 0, width: region.width, height: region.height }}
-        style={style}
-      />
-    </ResizeWorldItem>
+        },
+      }}
+    />
   );
 }

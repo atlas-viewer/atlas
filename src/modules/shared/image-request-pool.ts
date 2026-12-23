@@ -1,12 +1,5 @@
-export class ImageRequestCancelledError extends Error {
-  silent: boolean;
-
-  constructor(message = 'Image request cancelled', silent = true) {
-    super(message);
-    this.name = 'ImageRequestCancelledError';
-    this.silent = silent;
-  }
-}
+import { ImageRequestCancelledError, type ImageResourceHandle, type ImageResourceStore } from './image-resource-store';
+export { ImageRequestCancelledError } from './image-resource-store';
 
 export function isImageRequestCancelledError(error: unknown): error is ImageRequestCancelledError {
   return error instanceof ImageRequestCancelledError;
@@ -33,6 +26,7 @@ type RequestEntry = {
   cancelled: boolean;
   silentCancellation: boolean;
   abortReason?: RequestAbortReason;
+  sharedHandle?: ImageResourceHandle;
 };
 
 export type ImageRequestPoolOptions = {
@@ -40,6 +34,7 @@ export type ImageRequestPoolOptions = {
   crossOrigin?: 'anonymous' | 'use-credentials';
   useFetch?: boolean;
   cache?: Map<string, HTMLImageElement> | false;
+  resourceStore?: ImageResourceStore;
 };
 
 let requestCounter = 0;
@@ -153,6 +148,7 @@ function loadDomImage(url: string, options: { timeoutMs: number; crossOrigin?: '
 }
 
 export class ImageRequestPool {
+  private readonly resourceStore?: ImageResourceStore;
   private readonly timeoutMs: number;
   private readonly crossOrigin?: 'anonymous' | 'use-credentials';
   private readonly useFetch: boolean;
@@ -165,7 +161,7 @@ export class ImageRequestPool {
   private preloadGeneration = 0;
 
   getCachedImage(url: string): HTMLImageElement | undefined {
-    const image = this.preloaded.get(url) || this.cache?.get(url);
+    const image = this.preloaded.get(url) || this.cache?.get(url) || this.resourceStore?.getCached(url, this.requestConfig);
     if (image && this.preloaded.has(url)) {
       this.preloaded.delete(url);
       this.preloaded.set(url, image);
@@ -180,7 +176,7 @@ export class ImageRequestPool {
       while (queue.length && !signal?.aborted && generation === this.preloadGeneration) {
         const url = queue.shift()!;
         if (this.getCachedImage(url)) continue;
-        const acquired = this.acquire(url, `preload:${nextRequestKey(url)}`);
+        const acquired = this.acquire(url, `preload:${nextRequestKey(url)}`, 2);
         const cancel = () => acquired.release();
         signal?.addEventListener('abort', cancel, { once: true });
         try {
@@ -214,12 +210,17 @@ export class ImageRequestPool {
 
   constructor(options: ImageRequestPoolOptions) {
     this.timeoutMs = options.timeoutMs;
+    this.resourceStore = options.resourceStore;
     this.crossOrigin = options.crossOrigin;
     this.useFetch = !!options.useFetch && typeof fetch !== 'undefined' && typeof AbortController !== 'undefined';
-    this.cache = options.cache === false ? undefined : options.cache || new Map<string, HTMLImageElement>();
+    this.cache = options.cache === false || (options.resourceStore && !options.cache) ? undefined : options.cache || new Map<string, HTMLImageElement>();
   }
 
-  acquire(url: string, consumerId: string): AcquireResult {
+  private get requestConfig() {
+    return { timeoutMs: this.timeoutMs, crossOrigin: this.crossOrigin, useFetch: this.useFetch };
+  }
+
+  acquire(url: string, consumerId: string, priority = 0): AcquireResult {
     const cached = this.getCachedImage(url);
     if (cached && cached.naturalWidth > 0) {
       return {
@@ -246,10 +247,23 @@ export class ImageRequestPool {
         abortReason: undefined,
       };
 
-      entry.promise = this.createRequest(entry)
-        .then(async (image) => {
+      const requestEntry = entry;
+      const load = () => {
+        const promise = this.createRequest(requestEntry).then(async (image) => {
           // onload/HTTP cache completion does not guarantee pixels are decoded for the next paint.
           if (typeof image.decode === 'function') await image.decode();
+          return image;
+        });
+        return { promise, cancel: () => {
+          requestEntry.abortController?.abort();
+          requestEntry.abortDomImage?.();
+        } };
+      };
+      const shared = this.resourceStore?.acquire(url, { ...this.requestConfig, priority, load });
+      entry.sharedHandle = shared;
+      if (shared) entry.requestKey = shared.requestKey;
+      entry.promise = (shared ? shared.promise : load().promise)
+        .then(async (image) => {
           entry!.settled = true;
           if (entry!.cancelled) {
             throw new ImageRequestCancelledError('Image request cancelled', entry!.silentCancellation);
@@ -285,7 +299,7 @@ export class ImageRequestPool {
       requestKey: entry.requestKey,
       promise: entry.promise,
       release: (opts) => {
-        this.release(url, consumerId, opts);
+        if (this.inFlight.get(url) === entry) this.release(url, consumerId, opts);
       },
     };
   }
@@ -316,14 +330,12 @@ export class ImageRequestPool {
     if (!entry.settled) {
       this.inFlight.delete(url);
       entry.cancelled = true;
-      if (!entry.abortReason) {
-        entry.abortReason = 'release';
-      }
-      if (entry.abortController) {
-        entry.abortController.abort();
-      }
-      if (entry.abortDomImage) {
-        entry.abortDomImage();
+      if (entry.sharedHandle) {
+        entry.sharedHandle.release({ silent: entry.silentCancellation });
+      } else {
+        if (!entry.abortReason) entry.abortReason = 'release';
+        entry.abortController?.abort();
+        entry.abortDomImage?.();
       }
       return;
     }

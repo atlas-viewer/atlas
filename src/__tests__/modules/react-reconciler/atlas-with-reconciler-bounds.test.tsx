@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
-import React, { act, useContext } from 'react';
+import React, { useContext } from 'react';
+const { act } = React as typeof React & { act: typeof import('react-dom/test-utils').act };
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 
@@ -100,7 +101,6 @@ describe('AtlasWithReconciler bounds propagation', () => {
         <AtlasWithReconciler
           preset={preset}
           mode="explore"
-          interactionMode="popmotion"
           bounds={
             {
               x: 0,
@@ -132,7 +132,6 @@ describe('AtlasWithReconciler bounds propagation', () => {
         <AtlasWithReconciler
           preset={preset}
           mode="explore"
-          interactionMode="popmotion"
           bounds={
             {
               x: 0,
@@ -158,5 +157,59 @@ describe('AtlasWithReconciler bounds propagation', () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
     expect(preset.runtime.goHome).toHaveBeenCalledTimes(1);
     expect(reconcilerBridge.render).toHaveBeenCalledTimes(2);
+  });
+
+  test('runs custom viewport initialization once when child props change', async () => {
+    container = document.createElement('div');
+    overlayHost = document.createElement('div');
+    document.body.appendChild(container);
+    document.body.appendChild(overlayHost);
+    root = createRoot(container);
+    overlayRoot = createRoot(overlayHost);
+    reconcilerBridge.setRenderIntoHost((node) => overlayRoot.render(node as any));
+
+    const preset = { runtime: { mode: 'explore', goHome: vi.fn() } } as any;
+    const setIsReady = vi.fn();
+    const renderCountBefore = reconcilerBridge.render.mock.calls.length;
+    const firstInitialize = vi.fn(() => {
+      expect(reconcilerBridge.render).toHaveBeenCalledTimes(renderCountBefore + 1);
+    });
+    const bounds = { width: 320, height: 180 } as any;
+
+    await act(async () => {
+      root.render(
+        <AtlasWithReconciler
+          preset={preset}
+          mode="explore"
+          bounds={bounds}
+          initializeViewport={firstInitialize}
+          setIsReady={setIsReady}
+        >
+          <div data-opacity="0.5" />
+        </AtlasWithReconciler>
+      );
+      await flush();
+    });
+
+    const secondInitialize = vi.fn();
+    await act(async () => {
+      root.render(
+        <AtlasWithReconciler
+          preset={preset}
+          mode="explore"
+          bounds={bounds}
+          initializeViewport={secondInitialize}
+          setIsReady={setIsReady}
+        >
+          <div data-opacity="0.8" />
+        </AtlasWithReconciler>
+      );
+      await flush();
+    });
+
+    expect(firstInitialize).toHaveBeenCalledTimes(1);
+    expect(firstInitialize).toHaveBeenCalledWith(preset);
+    expect(secondInitialize).not.toHaveBeenCalled();
+    expect(preset.runtime.goHome).not.toHaveBeenCalled();
   });
 });

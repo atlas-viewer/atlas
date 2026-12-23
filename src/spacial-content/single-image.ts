@@ -5,6 +5,7 @@ import { BaseObject } from '../objects/base-object';
 import { Paint } from '../world-objects/paint';
 
 type SingleImageProps = {
+  source?: import('../types').Projection;
   uri: string;
   id?: string;
   display?: { width: number; height: number; rotation?: number };
@@ -27,6 +28,7 @@ export class SingleImage extends BaseObject implements SpacialContent {
    * The URI of the image being painted.
    */
   uri: string;
+  source?: import('../types').Projection;
 
   /**
    * The real height and width of the image. For example a 1000x1000 painted at 100x100 would contain
@@ -92,6 +94,7 @@ export class SingleImage extends BaseObject implements SpacialContent {
 
     this.id = props.id || props.uri;
     this.uri = props.uri;
+    this.source = props.source;
     const targetX = props.target.x || 0;
     const targetY = props.target.y || 0;
     this.points.set(DnaFactory.singleBox(props.target.width, props.target.height, targetX, targetY));

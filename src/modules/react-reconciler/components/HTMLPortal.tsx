@@ -62,7 +62,7 @@ export const HTMLPortal: React.FC<
         }
       }
     }
-  }, [props.relative]);
+  }, [props.relative], { continuous: false });
 
   useLayoutEffect(() => {
     // (Re)mounting: this effect runs before the teardown effect's setup, so it's

@@ -1,16 +1,34 @@
-import React, { CSSProperties, ReactNode, useMemo } from 'react';
-import { useResizeWorldItem } from '../hooks/use-resize-world-item';
+import React, { ReactNode } from 'react';
+import type { Projection } from '../../../types';
+import { type ResizeConstraint, useResizeWorldItem } from '../hooks/use-resize-world-item';
 import { HTMLPortal } from './HTMLPortal';
 
 type ResizeWorldItemProps = JSX.IntrinsicElements['worldObject'] & {
   handleSize?: number;
   resizable?: boolean;
   rotation?: number;
-  onSave: (pos: Partial<{ x: number; y: number; width: number; height: number }>) => void;
+  onSave: (pos: Projection) => void;
   children?: ReactNode;
   maintainAspectRatio?: boolean;
+  aspectRatio?: number;
   disableCardinalControls?: boolean;
+  constrain?: ResizeConstraint;
+  highlight?: Pick<JSX.IntrinsicElements['box'], 'style' | 'interactive'> & {
+    onClick: (e: Pick<MouseEvent, 'preventDefault' | 'stopPropagation'>) => void;
+    onContextMenu: (e: Pick<MouseEvent, 'preventDefault'>) => void;
+  };
 };
+
+const handles = [
+  ['north-west', 0, 0, 'nwse-resize'],
+  ['north-east', 100, 0, 'nesw-resize'],
+  ['south-east', 100, 100, 'nwse-resize'],
+  ['south-west', 0, 100, 'nesw-resize'],
+  ['north', 50, 0, 'ns-resize'],
+  ['south', 50, 100, 'ns-resize'],
+  ['east', 100, 50, 'ew-resize'],
+  ['west', 0, 50, 'ew-resize'],
+] as const;
 
 export function ResizeWorldItem({
   handleSize: _handleSize,
@@ -18,194 +36,88 @@ export function ResizeWorldItem({
   onSave,
   children,
   maintainAspectRatio,
+  aspectRatio,
   disableCardinalControls,
+  constrain,
+  highlight,
   ...props
 }: ResizeWorldItemProps) {
   const handleSize = typeof _handleSize === 'undefined' ? (maintainAspectRatio ? 10 : 8) : _handleSize;
-  const { portalRef, mode, mouseEvent, isEditing } = useResizeWorldItem(
-    { x: props.x || 0, y: props.y || 0, width: props.width, height: props.height, maintainAspectRatio },
+  const { portalRef, mode, getHandleProps, isEditing } = useResizeWorldItem(
+    {
+      x: props.x || 0,
+      y: props.y || 0,
+      width: props.width,
+      height: props.height,
+      maintainAspectRatio,
+      aspectRatio,
+      constrain,
+    },
     onSave
   );
-  const translate = useMemo(() => mouseEvent('translate'), [mouseEvent]);
-  const east = useMemo(() => mouseEvent('east'), [mouseEvent]);
-  const west = useMemo(() => mouseEvent('west'), [mouseEvent]);
-  const south = useMemo(() => mouseEvent('south'), [mouseEvent]);
-  const north = useMemo(() => mouseEvent('north'), [mouseEvent]);
-  const southEast = useMemo(() => mouseEvent('south-east'), [mouseEvent]);
-  const southWest = useMemo(() => mouseEvent('south-west'), [mouseEvent]);
-  const northEast = useMemo(() => mouseEvent('north-east'), [mouseEvent]);
-  const northWest = useMemo(() => mouseEvent('north-west'), [mouseEvent]);
-
-  const inSketchMode = mode === 'sketch';
-  const baseStyle: CSSProperties = {
-    zIndex: 999,
-    boxShadow: '0px 2px 3px 0 rgba(0,0,0,0.2)',
-    border: '1px solid rgba(155,155,155,.7)',
-    borderRadius: maintainAspectRatio || disableCardinalControls ? '50%' : 2,
-    position: 'absolute',
-    background: '#fff',
-    pointerEvents: isEditing ? 'none' : inSketchMode ? 'initial' : 'none',
-  };
-
+  const editing = mode === 'sketch' && resizable;
+  const pointerEvents = isEditing ? 'none' : 'auto';
+  const target = { x: 0, y: 0, height: props.height, width: props.width };
+  const style = highlight?.style;
+  const customOutline =
+    style?.border || style?.outline || style?.boxShadow || style?.borderWidth || style?.outlineWidth;
   return (
-    <>
-      <world-object {...props}>
-        {children}
-
-        {inSketchMode && resizable ? (
-          <HTMLPortal
-            ref={portalRef}
-            target={{ x: 0, y: 0, height: props.height, width: props.width }}
-            relative={true}
-            interactive={false}
-          >
-            {inSketchMode && resizable ? (
-              <>
+    <world-object {...props}>
+      {children}
+      {highlight && !editing && <box {...highlight} target={target} />}
+      {editing && (
+        <HTMLPortal ref={portalRef} {...highlight} target={target} relative interactive={false}>
+          <div
+            {...getHandleProps('translate')}
+            onClick={highlight?.onClick}
+            onContextMenu={highlight?.onContextMenu}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              touchAction: 'none',
+              cursor: 'move',
+              pointerEvents,
+              boxShadow: customOutline ? undefined : 'inset 0 0 0 1.5px #fff, 0 0 0 1px #17292370',
+              background: highlight ? undefined : 'rgba(255,255,255,.06)',
+            }}
+          />
+          {handles.map(([direction, x, y, cursor]) => {
+            const edge = x === 50 || y === 50;
+            if (edge && (maintainAspectRatio || disableCardinalControls)) return null;
+            return (
+              <div
+                key={direction}
+                title={direction}
+                {...getHandleProps(direction)}
+                style={{
+                  position: 'absolute',
+                  display: 'grid',
+                  placeItems: 'center',
+                  left: x + '%',
+                  top: y + '%',
+                  transform: 'translate(-50%, -50%)',
+                  width: Math.max(18, handleSize),
+                  height: Math.max(18, handleSize),
+                  touchAction: 'none',
+                  cursor,
+                  pointerEvents,
+                  zIndex: edge ? 1 : 2,
+                }}
+              >
                 <div
-                  onMouseDown={translate}
-                  onTouchStart={translate}
                   style={{
-                    display: 'block',
-                    width: '100%',
-                    height: '100%',
-                    position: 'relative',
-                    border: '1px solid rgba(155,155,155, .7)',
-                    boxSizing: 'border-box',
-                    pointerEvents: isEditing ? 'none' : inSketchMode ? 'initial' : 'none',
+                    width: x === 50 ? handleSize * 1.5 : handleSize,
+                    height: y === 50 ? handleSize * 1.5 : handleSize,
+                    background: '#fff',
+                    boxShadow: '0 0 0 1px #17292380,0 1px 3px #17292345',
+                    borderRadius: maintainAspectRatio || disableCardinalControls ? '50%' : 2,
                   }}
                 />
-
-                {!maintainAspectRatio ? (
-                  <>
-                    <div
-                      title="east"
-                      onTouchStart={east}
-                      onMouseDown={east}
-                      style={{
-                        ...baseStyle,
-                        cursor: 'e-resize',
-                        height: handleSize * 2,
-                        width: handleSize,
-                        right: 0,
-                        top: '50%',
-                        opacity: disableCardinalControls ? 0 : 1,
-                        transform: `translate(${handleSize / 2}px, -${handleSize}px)`,
-                      }}
-                    />
-                    <div
-                      title="west"
-                      onMouseDown={west}
-                      style={{
-                        ...baseStyle,
-                        cursor: 'w-resize',
-                        position: 'absolute',
-                        height: handleSize * 2,
-                        width: handleSize,
-                        left: 0,
-                        top: '50%',
-                        opacity: disableCardinalControls ? 0 : 1,
-                        transform: `translate(-${handleSize / 2}px, -${handleSize}px)`,
-                      }}
-                    />
-
-                    <div
-                      title="north"
-                      onMouseDown={north}
-                      style={{
-                        ...baseStyle,
-                        cursor: 'n-resize',
-                        position: 'absolute',
-                        height: handleSize,
-                        width: handleSize * 2,
-                        left: '50%',
-                        top: 0,
-                        opacity: disableCardinalControls ? 0 : 1,
-                        transform: `translate(-${handleSize}px, -${handleSize / 2}px)`,
-                      }}
-                    />
-
-                    <div
-                      title="south"
-                      onMouseDown={south}
-                      style={{
-                        ...baseStyle,
-                        cursor: 's-resize',
-                        position: 'absolute',
-                        height: handleSize,
-                        width: handleSize * 2,
-                        left: '50%',
-                        bottom: 0,
-                        opacity: disableCardinalControls ? 0 : 1,
-                        transform: `translate(-${handleSize}px, ${handleSize / 2}px)`,
-                      }}
-                    />
-                  </>
-                ) : null}
-
-                <div
-                  title="north-east"
-                  onMouseDown={northEast}
-                  style={{
-                    ...baseStyle,
-                    cursor: 'ne-resize',
-                    position: 'absolute',
-                    height: handleSize,
-                    width: handleSize,
-                    right: 0,
-                    top: 0,
-                    transform: `translate(${handleSize / 2}px, -${handleSize / 2}px)`,
-                  }}
-                />
-
-                <div
-                  title="south-east"
-                  onMouseDown={southEast}
-                  style={{
-                    ...baseStyle,
-                    cursor: 'se-resize',
-                    position: 'absolute',
-                    height: handleSize,
-                    width: handleSize,
-                    bottom: 0,
-                    right: 0,
-                    transform: `translate(${handleSize / 2}px, ${handleSize / 2}px)`,
-                  }}
-                />
-
-                <div
-                  title="south-west"
-                  onMouseDown={southWest}
-                  style={{
-                    ...baseStyle,
-                    cursor: 'sw-resize',
-                    position: 'absolute',
-                    height: handleSize,
-                    width: handleSize,
-                    bottom: 0,
-                    left: 0,
-                    transform: `translate(-${handleSize / 2}px, ${handleSize / 2}px)`,
-                  }}
-                />
-
-                <div
-                  title="north-west"
-                  onMouseDown={northWest}
-                  style={{
-                    ...baseStyle,
-                    cursor: 'nw-resize',
-                    position: 'absolute',
-                    height: handleSize,
-                    width: handleSize,
-                    top: 0,
-                    left: 0,
-                    transform: `translate(-${handleSize / 2}px, -${handleSize / 2}px)`,
-                  }}
-                />
-              </>
-            ) : null}
-          </HTMLPortal>
-        ) : null}
-      </world-object>
-    </>
+              </div>
+            );
+          })}
+        </HTMLPortal>
+      )}
+    </world-object>
   );
 }

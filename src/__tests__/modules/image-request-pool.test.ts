@@ -262,7 +262,7 @@ describe('ImageRequestPool', () => {
 
     await vi.advanceTimersByTimeAsync(11);
     const error = await handled;
-    expect(error.message).toContain('timeout');
+    expect((error as Error).message).toContain('timeout');
     expect(isImageRequestCancelledError(error)).toBe(false);
 
     request.release({ silent: true });
@@ -299,7 +299,7 @@ describe('ImageRequestPool', () => {
       await vi.advanceTimersByTimeAsync(11);
       const error = await handled;
 
-      expect(error.message).toContain('timeout');
+      expect((error as Error).message).toContain('timeout');
       expect(isImageRequestCancelledError(error)).toBe(false);
     } finally {
       if (typeof originalFetch === 'undefined') {

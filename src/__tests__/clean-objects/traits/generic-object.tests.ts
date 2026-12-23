@@ -5,7 +5,7 @@ import {
 } from '../../../clean-objects/traits/generic-object';
 import { DnaFactory } from '@atlas-viewer/dna';
 
-describe.skip('generic objects', function () {
+describe('generic objects', function () {
   test('is generic', () => {
     expect(isGeneric({})).toEqual(false);
     expect(isGeneric(genericObjectDefaults('node'))).toEqual(true);
@@ -21,6 +21,8 @@ describe.skip('generic objects', function () {
     });
 
     expect(object.display).toEqual({
+      x: 0,
+      y: 0,
       height: 100,
       width: 100,
       points: DnaFactory.singleBox(100, 100),
@@ -42,6 +44,8 @@ describe.skip('generic objects', function () {
     });
 
     expect(object.display).toEqual({
+      x: 50,
+      y: -50,
       height: 100,
       width: 100,
       points: DnaFactory.singleBox(100, 100, 50, -50),
@@ -63,6 +67,8 @@ describe.skip('generic objects', function () {
     });
 
     expect(object.display).toEqual({
+      x: 0,
+      y: 0,
       height: 150,
       width: 100,
       points: DnaFactory.singleBox(100, 150),
@@ -79,6 +85,8 @@ describe.skip('generic objects', function () {
     });
 
     expect(object.display).toEqual({
+      x: 0,
+      y: 0,
       height: 100,
       width: 100,
       points: DnaFactory.singleBox(100, 100),
@@ -91,6 +99,8 @@ describe.skip('generic objects', function () {
     });
 
     expect(object.display).toEqual({
+      x: 0,
+      y: 0,
       height: 100,
       width: 100,
       points: DnaFactory.singleBox(100, 100),

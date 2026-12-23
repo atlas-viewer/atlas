@@ -9,7 +9,12 @@ export type ViewportHalfPlaneClip = Readonly<{
   height: number;
   polygon: readonly ViewerPoint[];
 }>;
-export type LayerContext = Readonly<{ viewportClip?: ViewportHalfPlaneClip }>;
+export type CompositionContext = Readonly<{
+  transform: readonly [number, number, number, number, number, number];
+  clips: readonly (readonly (readonly [number, number])[])[];
+  opacity: number;
+}>;
+export type LayerContext = Readonly<{ viewportClip?: ViewportHalfPlaneClip; composition?: CompositionContext }>;
 
 export function normalizeSplit(split: ComparisonSplit): ComparisonSplit {
   if (!Number.isFinite(split.angle) || !Number.isFinite(split.position))

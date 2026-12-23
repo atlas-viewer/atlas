@@ -138,3 +138,21 @@ describe('new render', function () {
     expect(hooks2.usePaint).toBeCalledTimes(0);
   });
 });
+
+test('in-place viewport changes trigger a new frame', () => {
+  const object = { ...genericObjectDefaults('node'), ...eventsDefaults() };
+  applyGenericObjectProps(object, { target: { x: 0, y: 0, width: 100, height: 100 } });
+  const state = getDefaultRenderState(object, { x: 0, y: 0, width: 100, height: 100 });
+  const hooks = {
+    useFrame: vi.fn(), isReady: vi.fn().mockReturnValue(false), afterFrame: vi.fn(), useAfterPaint: vi.fn(),
+    useBeforeFrame: vi.fn(), useOnReady: vi.fn(), usePaint: vi.fn(), usePendingUpdate: vi.fn().mockReturnValue(false),
+    usePrepareLayer: vi.fn().mockReturnValue(true), useTransition: vi.fn(),
+  };
+  render(16, state, hooks);
+  state.target[1] += 10;
+  state.target[3] += 10;
+  render(32, state, hooks);
+  expect(hooks.afterFrame).toHaveBeenCalledTimes(2);
+  render(48, state, hooks);
+  expect(hooks.afterFrame).toHaveBeenCalledTimes(2);
+});

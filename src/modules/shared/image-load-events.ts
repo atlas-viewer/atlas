@@ -3,7 +3,7 @@ export type AtlasImageLoadRenderer = 'canvas' | 'webgl';
 
 export type AtlasImageLoadErrorEvent = {
   severity: AtlasImageLoadErrorSeverity;
-  renderer: AtlasImageLoadRenderer;
+  renderer: AtlasImageLoadRenderer | 'dom';
   imageUrl?: string;
   contentId?: string;
   tileIndex?: number;

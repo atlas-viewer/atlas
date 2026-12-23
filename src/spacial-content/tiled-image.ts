@@ -16,7 +16,7 @@ import { BaseObject } from '../objects/base-object';
 import { SpacialContent } from './spacial-content';
 import { stripInfoJson } from '../utils';
 import { ImageService } from '@iiif/presentation-3';
-import { getSparseGridRange } from '../clean-objects/traits/sparse-grid';
+import { getSparseGridRange } from '../modules/shared/sparse-grid-range';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);

@@ -1,3 +1,4 @@
+import { syncZonePoints } from './container';
 import {
   compose,
   getIntersection,
@@ -54,6 +55,7 @@ export function getObjectsAt(
     return [object];
   }
 
+  syncZonePoints(object as GenericObject<ContainerDefinition>);
   const filteredPoints = hidePointsOutsideRegion(object.node.listPoints, target, object.buffers.filteredPoints);
   const lazy = !loadLazy && object.node.type === 'container' && object.node.lazy;
   let visible = 0;
@@ -100,7 +102,7 @@ export function getAllPointsAt(
 
   if (object.node.type === 'container') {
     const transformer = compose(
-      translate(object.points[1], object.points[2]),
+      translate(object.points[1] + object.node.originOffsetX, object.points[2] + object.node.originOffsetY),
       scale(object.display.scale),
       object.buffers.aggregateTransform
     );
@@ -109,7 +111,7 @@ export function getAllPointsAt(
       getIntersection(target, object.points, object.buffers.intersectionPoints),
       compose(
         scale(1 / object.display.scale),
-        translate(-object.points[1], -object.points[2]),
+        translate(-object.points[1] - object.node.originOffsetX, -object.points[2] - object.node.originOffsetY),
         object.buffers.invertedTransform
       )
     );

@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
+import { planImageLevels } from '../../modules/iiif/image-levels';
 import { loadIIIFImageResource } from '../../modules/iiif/image-resource';
 import { CompositeResource } from '../../spacial-content/composite-resource';
 import type { ImageService } from '@iiif/presentation-3';
@@ -33,3 +34,28 @@ test('an already cancelled native load rejects even when given inline metadata',
     name: 'AbortError',
   });
 });
+
+test.each(['ImageService2', 'ImageService3'])(
+  'fixed sizes and tiled candidates share %s request syntax',
+  async (type) => {
+    const service = {
+      id: 'https://example.org/scan/info.json',
+      type,
+      profile: 'level1',
+      width: 800,
+      height: 600,
+      sizes: [{ width: 400, height: 300 }],
+    } as ImageService;
+    const plan = planImageLevels(service);
+    expect(plan.sizes[0].uri).toBe(
+      'https://example.org/scan/full/400,' + (type === 'ImageService3' ? '300' : '') + '/0/default.jpg'
+    );
+    const resource = await loadIIIFImageResource(service);
+    expect((resource.content as CompositeResource).allImages[0]).toMatchObject({ uri: plan.sizes[0].uri });
+    const tiled = { ...service, tiles: [{ width: 256, scaleFactors: [1, 2] }] };
+    expect(planImageLevels(tiled).sizes).toEqual([]);
+    expect(planImageLevels(tiled, { includeSizes: true }).sizes).toEqual(plan.sizes);
+    expect(planImageLevels({ ...service, sizes: [] }).fallback).toContain('/full/');
+    expect(() => planImageLevels({ ...service, tiles: [{ width: 256, scaleFactors: [0] }] })).toThrow(/factor/);
+  }
+);

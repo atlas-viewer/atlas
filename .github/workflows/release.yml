@@ -40,8 +40,20 @@ jobs:
               args: [--frozen-lockfile]
 
       - run: pnpm build
+      - run: pnpm run typecheck
       - run: pnpm exec vitest run
+      - run: pnpm run check:examples
+      - run: pnpm run check:standalone
+      - run: pnpm run check:react
+      - run: pnpm run benchmark:bundle
       - run: pnpm run lint
+      - run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - run: node scripts/check-packed.mjs "$RUNNER_TEMP"/atlas-viewer-atlas-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-package
+          path: ${{ runner.temp }}/atlas-viewer-atlas-*.tgz
+          if-no-files-found: error
 
   release:
     needs: [build]
@@ -69,6 +81,10 @@ jobs:
       - name: Install npm with trusted publishing support
         run: npm install --global npm@11
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: atlas-package
+          path: ${{ runner.temp }}
       - name: Publish to npm
         run: |
           version=$(node -p "require('./package.json').version")
@@ -77,9 +93,9 @@ jobs:
             exit 1
           fi
           if [[ "$version" == *-* ]]; then
-            npm publish --tag next
+            npm publish "$RUNNER_TEMP"/atlas-viewer-atlas-*.tgz --tag next
           else
-            npm publish --tag latest
+            npm publish "$RUNNER_TEMP"/atlas-viewer-atlas-*.tgz --tag latest
           fi
 
       - name: Create GitHub release and tag

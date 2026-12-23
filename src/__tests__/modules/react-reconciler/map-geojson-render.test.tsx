@@ -2,6 +2,7 @@
 
 import type { Strand } from '@atlas-viewer/dna';
 import React from 'react';
+import { act, flushRender, renderInAct, setupActEnvironment } from '../../helpers/react-act';
 import { createMapProjection } from '../../../modules/maps/projection';
 import type { MapGeoJSONInput } from '../../../modules/maps/types';
 import { AtlasContext } from '../../../modules/react-reconciler/components/AtlasContext';
@@ -208,11 +209,7 @@ describe('Geometry holes', () => {
   });
 });
 
-async function flushRender() {
-  await Promise.resolve();
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
+setupActEnvironment();
 
 function collect(runtime: Runtime) {
   const found: any[] = [];
@@ -238,7 +235,7 @@ describe('MapGeoJSON rendering', () => {
       scale: 1,
     });
     runtime.stop();
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'world',
         null,
@@ -271,6 +268,7 @@ describe('MapGeoJSON rendering', () => {
     const runtime = render(
       React.createElement(MapGeoJSON, {
         data: features,
+        strokeWidthUnit: 'screen',
         polygonStyle: (feature: any) => ({
           backgroundColor: feature?.properties?.kind === 'park' ? 'green' : 'grey',
         }),
@@ -287,6 +285,7 @@ describe('MapGeoJSON rendering', () => {
 
     expect(shape).toBeDefined();
     expect((shape.shape as any).holes).toHaveLength(1);
+    expect(shape.props.relativeStyle).toBe(true);
     expect(shape.props.style?.backgroundColor).toBe('green');
     expect(box.props.style?.backgroundColor).toBe('orange');
   });
@@ -316,7 +315,7 @@ describe('MapGeoJSON rendering', () => {
         scale: 1,
       });
       runtime.stop();
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         React.createElement(
           'world',
           null,
@@ -340,6 +339,7 @@ describe('MapGeoJSON rendering', () => {
 
       const box = collect(runtime).find((layer) => layer instanceof Box) as Box;
       expect(box).toBeDefined();
+      expect(box.props.relativeStyle).toBe(true);
       // 10 screen px at 4 screen px per world unit.
       expect(box.points[3] - box.points[1]).toBeCloseTo(2.5, 5);
     } finally {
@@ -360,7 +360,7 @@ test('screen-sized markers include ancestor scales and follow ancestor updates',
   runtime.stop();
   try {
     const render = (scale: number) =>
-      ReactAtlas.render(
+      renderInAct(ReactAtlas.render,
         <world>
           <AtlasContext.Provider value={{ runtime } as any}>
             <world-object width={1000} height={800} scale={scale}>
@@ -382,12 +382,12 @@ test('screen-sized markers include ancestor scales and follow ancestor updates',
     };
     render(3);
     await flushRender();
-    runtime.hook('useAfterFrame', 0);
+    act(() => runtime.hook('useAfterFrame', 0));
     await flushRender();
     expect(width()).toBeCloseTo(12 / (4 * 3 * 2), 3);
     render(6);
     await flushRender();
-    runtime.hook('useAfterFrame', 0);
+    act(() => runtime.hook('useAfterFrame', 0));
     await flushRender();
     expect(width()).toBeCloseTo(12 / (4 * 6 * 2), 3);
   } finally {

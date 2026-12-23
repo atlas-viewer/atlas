@@ -2,6 +2,7 @@
 
 import type { Strand } from '@atlas-viewer/dna';
 import React from 'react';
+import { act, flushRender, renderInAct, setupActEnvironment } from '../../helpers/react-act';
 import { ReactAtlas } from '../../../modules/react-reconciler/reconciler';
 import type { Renderer } from '../../../renderer/renderer';
 import { Runtime } from '../../../renderer/runtime';
@@ -50,17 +51,13 @@ function createRuntime() {
   return runtime;
 }
 
-async function flushRender() {
-  await Promise.resolve();
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
+setupActEnvironment();
 
 describe('zone wrapper reconciler behavior', () => {
   test('registers direct world-object children to zone', async () => {
     const runtime = createRuntime();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'zone',
         { id: 'page-1', x: 0, y: 0, width: 240, height: 100 },
@@ -91,7 +88,7 @@ describe('zone wrapper reconciler behavior', () => {
 
   test('moves zone objects into a surrounding world and keeps omitted margins finite', async () => {
     const runtime = createRuntime();
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement('world', null,
         React.createElement('zone', { id: 'map-zone', x: 0, y: 0, width: 240, height: 100 },
           React.createElement('world-object', { id: 'map', width: 200, height: 100 })
@@ -103,7 +100,7 @@ describe('zone wrapper reconciler behavior', () => {
     expect(Array.from(zone.points)).toEqual([1, 0, 0, 240, 100]);
     expect(runtime.world.getObjects().filter(Boolean).map(object => object!.id)).toEqual(['map']);
     expect(zone.objects[0]).toBe(runtime.world.getObjects().filter(Boolean)[0]);
-    ReactAtlas.render(React.createElement('world'), runtime);
+    renderInAct(ReactAtlas.render, React.createElement('world'), runtime);
     await flushRender();
     expect(runtime.world.getObjects().filter(Boolean)).toHaveLength(0);
     runtime.dispose();
@@ -112,7 +109,7 @@ describe('zone wrapper reconciler behavior', () => {
   test('does not register non-direct descendants to zone', async () => {
     const runtime = createRuntime();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'zone',
         { id: 'page-2', x: 0, y: 0, width: 200, height: 200 },
@@ -140,7 +137,7 @@ describe('zone wrapper reconciler behavior', () => {
   test('unmount removes zone membership cleanly', async () => {
     const runtime = createRuntime();
 
-    ReactAtlas.render(
+    renderInAct(ReactAtlas.render,
       React.createElement(
         'zone',
         { id: 'page-3', x: 0, y: 0, width: 120, height: 120 },
@@ -157,7 +154,7 @@ describe('zone wrapper reconciler behavior', () => {
     await flushRender();
     expect(runtime.world.hasZone('page-3')).toBe(true);
 
-    ReactAtlas.render(null, runtime);
+    renderInAct(ReactAtlas.render, null, runtime);
     await flushRender();
     expect(runtime.world.hasZone('page-3')).toBe(false);
     expect(runtime.world.zones).toHaveLength(0);

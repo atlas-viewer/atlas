@@ -1,112 +1,105 @@
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
-import { useAfterFrame } from '../hooks/use-after-frame';
-import { useFrame } from '../hooks/use-frame';
+import React, { type ReactNode, useEffect, useRef } from 'react';
+import type { Runtime } from '../../../renderer/runtime';
+import type { Projection } from '../../../types';
 import { useCanvas } from '../hooks/use-canvas';
 import { useRuntime } from '../hooks/use-runtime';
 import { useMode } from '../hooks/use-mode';
-import { useCanvasPosition } from '../hooks/use-canvas-position';
 
-export const DrawBox: React.FC<{
-  children?: ReactNode;
-  onCreate: (bounds: { x: number; y: number; width: number; height: number }) => void;
-}> = ({ onCreate }) => {
-  const mousePosition = useRef({ x: 0, y: 0 });
+type DrawBoxProps = { children?: ReactNode; onCreate: (bounds: Projection) => void };
+
+export const DrawBox: React.FC<DrawBoxProps> = ({ onCreate }) => {
   const canvas = useCanvas();
-  const canvasPosition = useCanvasPosition();
   const runtime = useRuntime();
-  const [firstCorner, setFirstCorner] = useState<{ x: number; y: number } | undefined>();
-  const [secondCorner, setSecondCorner] = useState<{ x: number; y: number } | undefined>();
   const mode = useMode();
-
-  useFrame(() => {
-    if (runtime && firstCorner && !secondCorner) {
-      runtime.pendingUpdate = true;
-    }
-  }, [firstCorner, secondCorner]);
-
-  useAfterFrame(() => {
-    if (firstCorner && canvas && runtime) {
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const { x, y, width, height } = runtime.worldToViewer(
-          firstCorner.x,
-          firstCorner.y,
-          (secondCorner ? secondCorner.x : mousePosition.current.x) - firstCorner.x,
-          (secondCorner ? secondCorner.y : mousePosition.current.y) - firstCorner.y
-        );
-
-        ctx.lineWidth = secondCorner ? 3 : 1;
-        ctx.strokeStyle = '#fff';
-        ctx.strokeRect(x, y, width, height);
-
-        ctx.lineWidth = secondCorner ? 3 : 1;
-        ctx.strokeStyle = '#000';
-        ctx.strokeRect(x + 1, y + 1, width - 2, height - 2);
-      }
-    }
-  }, [firstCorner, secondCorner]);
-
+  const save = useRef(onCreate);
   useEffect(() => {
-    const cb = (e: MouseEvent) => {
-      if (canvasPosition && runtime) {
-        const { x, y } = runtime.viewerToWorld(e.clientX - canvasPosition.left, e.clientY - canvasPosition.top);
-        mousePosition.current.x = ~~x;
-        mousePosition.current.y = ~~y;
-      }
-    };
-    if (canvas) {
-      canvas.addEventListener('mousemove', cb);
-      return () => canvas.removeEventListener('mousemove', cb);
-    }
-    return () => {
-      // no-op
-    };
-  }, [canvasPosition, canvas, runtime]);
-
+    save.current = onCreate;
+  }, [onCreate]);
   useEffect(() => {
-    const cb = (e: MouseEvent) => {
-      if (mode === 'sketch') {
-        setFirstCorner({ x: Math.round(mousePosition.current.x), y: Math.round(mousePosition.current.y) });
-        setSecondCorner(undefined);
-      }
-    };
-    if (canvas) {
-      canvas.addEventListener('mousedown', cb);
-
-      return () => canvas.removeEventListener('mousedown', cb);
-    }
-    return () => {
-      // no-op
-    };
-  }, [canvas, mode]);
-
-  useEffect(() => {
-    const cb = (e: MouseEvent) => {
-      if (firstCorner && !secondCorner) {
-        setSecondCorner({ x: Math.round(mousePosition.current.x), y: Math.round(mousePosition.current.y) });
-      }
-    };
-
-    if (canvas) {
-      canvas.addEventListener('mouseup', cb);
-
-      return () => canvas.removeEventListener('mouseup', cb);
-    }
-    return () => {
-      // no-op
-    };
-  }, [canvas, firstCorner, secondCorner]);
-
-  useEffect(() => {
-    if (firstCorner && secondCorner) {
-      onCreate({
-        x: Math.min(firstCorner.x, secondCorner.x),
-        y: Math.min(firstCorner.y, secondCorner.y),
-        width: Math.abs(secondCorner.x - firstCorner.x),
-        height: Math.abs(secondCorner.y - firstCorner.y),
-      });
-    }
-  }, [firstCorner, onCreate, secondCorner]);
-
+    if (!canvas || !runtime || mode !== 'sketch') return;
+    return bindBoxDrawing(canvas, runtime, (bounds) => save.current(bounds));
+  }, [canvas, runtime, mode]);
   return null;
 };
+
+function bindBoxDrawing(canvas: HTMLCanvasElement, runtime: Runtime, onCreate: DrawBoxProps['onCreate']) {
+  type Point = { x: number; y: number };
+  let drag: { id: number; start: Point; end: Point } | undefined;
+  function point(e: PointerEvent) {
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = runtime.viewerToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+  function start(e: PointerEvent) {
+    if (drag || e.button !== 0 || runtime.sketchPanOverride) return;
+    const first = point(e);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, start: first, end: first };
+    runtime.transitionManager.stopTransition({ preserveResume: false });
+    runtime.panMomentumActive = false;
+  }
+  function move(e: PointerEvent) {
+    if (!drag || drag.id !== e.pointerId) return;
+    drag.end = point(e);
+    runtime.invalidate();
+  }
+  function cancel(e?: PointerEvent) {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const { id } = drag;
+    drag = undefined;
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    runtime.invalidate();
+  }
+  function finish(e: PointerEvent) {
+    if (!drag || drag.id !== e.pointerId) return;
+    const a = drag.start,
+      b = point(e);
+    cancel();
+    if (a.x === b.x || a.y === b.y) return;
+    onCreate({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) });
+  }
+  function escape(e: KeyboardEvent) {
+    if (e.key === 'Escape') cancel();
+  }
+  const remove = runtime.registerHook('useAfterFrame', () => {
+    if (!drag) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { start: a, end: b } = drag;
+    ctx.save();
+    ctx.beginPath();
+    for (const [x, y] of [
+      [a.x, a.y],
+      [b.x, a.y],
+      [b.x, b.y],
+      [a.x, b.y],
+    ]) {
+      const p = runtime.worldToViewer(x, y, 0, 0);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#173e35';
+    ctx.stroke();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+    ctx.restore();
+  });
+  canvas.addEventListener('pointerdown', start);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', finish);
+  canvas.addEventListener('pointercancel', cancel);
+  canvas.addEventListener('lostpointercapture', cancel);
+  window.addEventListener('keydown', escape);
+  return () => {
+    cancel();
+    remove();
+    canvas.removeEventListener('pointerdown', start);
+    canvas.removeEventListener('pointermove', move);
+    canvas.removeEventListener('pointerup', finish);
+    canvas.removeEventListener('pointercancel', cancel);
+    canvas.removeEventListener('lostpointercapture', cancel);
+    window.removeEventListener('keydown', escape);
+  };
+}

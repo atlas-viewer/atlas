@@ -30,7 +30,7 @@ You can declare zones as wrappers and Atlas will automatically register direct `
 Zone bounds are explicitly authored through `x`, `y`, `width`, and `height`:
 
 ```tsx
-<Atlas width={1000} height={700} interactionMode="pdf-scroll-zone">
+<Atlas width={1000} height={700}>
   <zone id="page-1" x={0} y={0} width={1200} height={1600} margin={0}>
     <world-object id="page-1-object" width={1200} height={1600} x={0} y={0}>
       <box target={{ x: 0, y: 0, width: 1200, height: 1600 }} style={{ background: '#fff' }} />

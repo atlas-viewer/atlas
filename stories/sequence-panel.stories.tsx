@@ -23,10 +23,10 @@ import type { AnnotationNormalized, AnnotationPageNormalized, CanvasNormalized }
 // throws. Left get-tiles.ts untouched and just handle both forms here.)
 function getCanvasImageServiceId(canvas: CanvasNormalized, vault: any): string | undefined {
   for (const pageRef of canvas.items) {
-    const page = vault.get<AnnotationPageNormalized>(pageRef);
+    const page = vault.get(pageRef) as AnnotationPageNormalized;
     for (const annoRef of page.items) {
-      const anno = vault.get<AnnotationNormalized>(annoRef);
-      const body = vault.get<any>(anno.body[0]);
+      const anno = vault.get(annoRef) as AnnotationNormalized;
+      const body = vault.get(anno.body[0]);
       const service = body?.service?.[0];
       if (service) {
         return service.id || service['@id'];
@@ -852,7 +852,7 @@ export const SequencePanel = () => {
       <button onClick={setupTest}>setup test</button>
       <button onClick={setupTest2}>setup test2</button>
       <button onClick={captureDebugState}>Capture Debug State</button>
-      <button onClick={simulateDrag}>Simulate Drag 150px Left</button>
+      <button onClick={() => simulateDrag()}>Simulate Drag 150px Left</button>
       <button
         onClick={() => {
           setShowAllTileBoundaries((show) => {

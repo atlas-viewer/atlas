@@ -1,4 +1,5 @@
 import { DnaFactory, transform, type Strand } from '@atlas-viewer/dna';
+import type { ImageRequestPool } from '../shared/image-request-pool';
 import { Box } from '../../objects/box';
 import { Geometry } from '../../objects/geometry';
 import { ImageTexture } from '../../spacial-content/image-texture';
@@ -7,6 +8,9 @@ import { TiledImage } from '../../spacial-content/tiled-image';
 import type { HookOptions } from '../../renderer/runtime';
 import type { World } from '../../world';
 import { DebugRenderer } from '../debug-renderer/debug-renderer';
+import { isWarpedImage } from '../../spacial-content/warped-image';
+import { drawWarpedTile } from '../canvas-renderer/draw-warped-tile';
+import { applyCanvasComposition } from '../canvas-renderer/apply-canvas-composition';
 import type { NavigatorWorldRegion } from './navigator-geometry';
 
 type SharedImages = {
@@ -19,17 +23,24 @@ export type HomeNavigatorOptions = {
   background?: string;
   viewportStroke?: string;
   sharedCanvasRenderer?: SharedImages;
+  /** Borrow compatible in-flight loads without owning the main viewer's pool. */
+  imageRequestPool?: Pick<ImageRequestPool, 'acquire'>;
   onRequestRender?: () => void;
 };
 
 /** A fixed-aspect view of the home viewport, independent of the main canvas tile queue. */
 export class HomeNavigatorRenderer extends DebugRenderer {
+  readonly supportsCompositionContext = true;
   readonly supportsViewportClip = true; // Independent overview intentionally ignores the main viewport clip.
   private region?: NavigatorWorldRegion;
   private readonly images = new Map<string, HTMLImageElement>();
   private readonly loadedAt = new Map<string, number>();
   private readonly failedUrls = new Map<string, number>();
   private activeLoads = 0;
+  private readonly pending = new Map<string, ReturnType<ImageRequestPool['acquire']>>();
+  private static nextId = 0;
+  private readonly consumer = 'navigator-' + HomeNavigatorRenderer.nextId++;
+  private readonly requested = new Set<string>();
   private readonly worldTarget = DnaFactory.singleBox(1, 1);
   private readonly selectionTarget = DnaFactory.singleBox(1, 1);
   private readonly options: HomeNavigatorOptions;
@@ -38,6 +49,7 @@ export class HomeNavigatorRenderer extends DebugRenderer {
   private idle = false;
   private fading = false;
   private viewRotation = 0;
+  private requestRender?: () => void;
 
   constructor(canvas: HTMLCanvasElement, options: HomeNavigatorOptions = {}) {
     super(canvas);
@@ -68,6 +80,11 @@ export class HomeNavigatorRenderer extends DebugRenderer {
     this.dirty = true;
     this.renderNextFrame = true;
     this.options.onRequestRender?.();
+    if (this.requestRender !== this.options.onRequestRender) this.requestRender?.();
+  }
+
+  setInvalidate(invalidate?: () => void) {
+    this.requestRender = invalidate;
   }
 
   resize() {
@@ -76,10 +93,10 @@ export class HomeNavigatorRenderer extends DebugRenderer {
   }
 
   pendingUpdate() {
-    return !this.idle && (this.dirty || this.renderNextFrame);
+    return !this.idle && !!this.canvas.width && !!this.canvas.height && (this.dirty || this.renderNextFrame);
   }
 
-  beforeFrame(_world: World, _delta: number, _target: Strand, options?: HookOptions) {
+  beforeFrame(_world: World, _delta: number, _target?: Strand, options?: HookOptions) {
     const rotation = options?.viewRotation || 0;
     if (rotation !== this.viewRotation) this.renderNextFrame = true;
     this.viewRotation = rotation;
@@ -95,10 +112,27 @@ export class HomeNavigatorRenderer extends DebugRenderer {
     if (!this.dirty && !this.renderNextFrame && targetKey === this.lastTarget) return;
     const region = this.region || { x: 0, y: 0, width: world.width, height: world.height };
     this.fading = false;
-    this.draw(this.canvas, world, target, region);
-    this.lastTarget = targetKey;
     this.dirty = false;
-    this.renderNextFrame = this.fading;
+    this.renderNextFrame = false;
+    this.requested.clear();
+    this.draw(this.canvas, world, target, region);
+    if (this.options.imageRequestPool) {
+      for (const [url, request] of this.pending) {
+        if (!this.requested.has(url)) {
+          request.release();
+          this.pending.delete(url);
+          this.invalidateWorldLayer();
+        }
+      }
+      for (const url of this.images.keys()) {
+        if (!this.requested.has(url)) {
+          this.images.delete(url);
+          this.loadedAt.delete(url);
+        }
+      }
+    }
+    this.lastTarget = targetKey;
+    this.renderNextFrame ||= this.fading;
   }
 
   private draw(canvas: HTMLCanvasElement, world: World, target: Strand, region: NavigatorWorldRegion) {
@@ -136,38 +170,45 @@ export class HomeNavigatorRenderer extends DebugRenderer {
       ctx.rotate(angle);
       ctx.translate(-width / 2, -height / 2);
     }
-    for (const [paint, points, transformation] of layers) {
+    for (const [paint, points, transformation, layerContext] of layers) {
+      const composition = layerContext?.composition;
       const isAnnotation = paint instanceof Box || paint instanceof Geometry;
       if (isAnnotation && !this.options.showAnnotations) continue;
       const position = transformation ? transform(points, transformation) : points;
       const parent = (paint as any).__parent;
-      const clipPoints = parent?.renderOptions?.clipToBounds ? parent.crop || parent.points : undefined;
-      if (clipPoints) {
+      const clipPoints = !composition && parent?.renderOptions?.clipToBounds ? parent.crop || parent.points : undefined;
+      if (composition) {
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        applyCanvasComposition(ctx, composition);
+      } else if (clipPoints) {
         const clip = transformation ? transform(clipPoints, transformation) : clipPoints;
         ctx.save();
         ctx.beginPath();
         ctx.rect(clip[1] + offsetX, clip[2] + offsetY, clip[3] - clip[1], clip[4] - clip[2]);
         ctx.clip();
       }
+      const layerAlpha = ctx.globalAlpha;
+      const geometryScale = composition ? 1 : scale;
       for (let index = 0; index < position.length / 5; index++) {
         const n = index * 5;
         if (!position[n]) continue;
-        const x = position[n + 1] + offsetX;
-        const y = position[n + 2] + offsetY;
+        const x = position[n + 1] + (composition ? 0 : offsetX);
+        const y = position[n + 2] + (composition ? 0 : offsetY);
         const w = position[n + 3] - position[n + 1];
         const h = position[n + 4] - position[n + 2];
         if (w <= 0 || h <= 0) continue;
         if (isAnnotation) {
           const style = (paint as Box | Geometry).props?.style;
-          ctx.globalAlpha = typeof style?.opacity === 'number' ? style.opacity : 1;
+          ctx.globalAlpha = layerAlpha * (style?.opacity ?? 1);
           if (paint instanceof Geometry && paint.shape.type === 'polygon') {
             ctx.beginPath();
             const rings: [number, number][][] = [paint.shape.points];
             if (!paint.shape.open && paint.shape.holes) rings.push(...paint.shape.holes);
             for (const ring of rings) {
               ring.forEach(([px, py], pointIndex) => {
-                if (pointIndex === 0) ctx.moveTo(x + px * scale, y + py * scale);
-                else ctx.lineTo(x + px * scale, y + py * scale);
+                if (pointIndex === 0) ctx.moveTo(x + px * geometryScale, y + py * geometryScale);
+                else ctx.lineTo(x + px * geometryScale, y + py * geometryScale);
               });
               if (!paint.shape.open) ctx.closePath();
             }
@@ -182,10 +223,10 @@ export class HomeNavigatorRenderer extends DebugRenderer {
             }
           }
           ctx.strokeStyle = style?.borderColor || '#111';
-          ctx.lineWidth = Math.max(1, parseFloat(style?.borderWidth || '1') * scale);
+          ctx.lineWidth = Math.max(1, parseFloat(style?.borderWidth || '1') * geometryScale);
           if (paint instanceof Geometry) ctx.stroke();
           else ctx.strokeRect(x, y, w, h);
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = layerAlpha;
           continue;
         }
         const source =
@@ -204,7 +245,13 @@ export class HomeNavigatorRenderer extends DebugRenderer {
             if (progress < 1) this.fading = true;
           }
         }
-        ctx.globalAlpha = alpha;
+        ctx.globalAlpha = layerAlpha * alpha;
+        if (isWarpedImage(paint)) {
+          const tile = paint.getWarpTile(index);
+          if (tile) drawWarpedTile(ctx, source, tile, x, y, w, h);
+          ctx.globalAlpha = layerAlpha;
+          continue;
+        }
         // Cover fractional tile boundaries so adjacent tiles cannot leave hairline gaps.
         const dx = paint instanceof TiledImage ? Math.floor(x) : x;
         const dy = paint instanceof TiledImage ? Math.floor(y) : y;
@@ -225,9 +272,9 @@ export class HomeNavigatorRenderer extends DebugRenderer {
         } else {
           ctx.drawImage(source, dx, dy, dw, dh);
         }
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = layerAlpha;
       }
-      if (clipPoints) ctx.restore();
+      if (clipPoints || composition) ctx.restore();
     }
     if (this.viewRotation) ctx.restore();
     // At home zoom, the viewport outline coincides with the thumbnail edge and aliases there.
@@ -274,7 +321,28 @@ export class HomeNavigatorRenderer extends DebugRenderer {
         : undefined;
     if (shared) return shared;
     const url = paint.getImageUrl(index);
+    const pool = this.options.imageRequestPool;
+    if (pool) this.requested.add(url);
     let image = this.images.get(url);
+    if (pool && !image) {
+      if (this.pending.has(url) || this.pending.size >= 4 || (this.failedUrls.get(url) || 0) >= 2) return undefined;
+      const request = pool.acquire(url, this.consumer, 1);
+      this.pending.set(url, request);
+      const settle = (loaded?: HTMLImageElement) => {
+        if (this.pending.get(url) !== request) return;
+        this.pending.delete(url);
+        request.release();
+        if (loaded) {
+          this.images.set(url, loaded);
+          this.loadedAt.set(url, performance.now());
+        } else {
+          this.failedUrls.set(url, (this.failedUrls.get(url) || 0) + 1);
+        }
+        this.invalidateWorldLayer();
+      };
+      request.promise.then(settle, () => settle());
+      return undefined;
+    }
     if (!image) {
       if ((this.failedUrls.get(url) || 0) >= 2 || this.activeLoads >= 4) return undefined;
       image = new Image();
@@ -308,7 +376,12 @@ export class HomeNavigatorRenderer extends DebugRenderer {
   }
 
   reset() {
-    for (const image of this.images.values()) image.onload = image.onerror = null;
+    for (const request of this.pending.values()) request.release();
+    this.pending.clear();
+    this.requested.clear();
+    if (!this.options.imageRequestPool) {
+      for (const image of this.images.values()) image.onload = image.onerror = null;
+    }
     this.images.clear();
     this.loadedAt.clear();
     this.failedUrls.clear();

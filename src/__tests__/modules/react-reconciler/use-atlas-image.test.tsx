@@ -1,10 +1,12 @@
 import React from 'react';
-import { act } from 'react-dom/test-utils';
+import { act, setupActEnvironment } from '../../helpers/react-act';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ReactAtlas } from '../../../modules/react-reconciler/reconciler';
 import type { ImageResourceLoading } from '../../../modules/react-reconciler/components/ImageResourceLoadingContext';
 import { useAtlasImage } from '../../../modules/react-reconciler/hooks/use-atlas-image';
+
+setupActEnvironment();
 
 const { records } = vi.hoisted(() => ({ records: [] as any[] }));
 vi.mock('../../../modules/canvas-renderer/canvas-renderer', () => ({
@@ -71,7 +73,6 @@ test.each(['retry', 'replace'])('an image failure clears after a successful %s',
 });
 
 test('publishes an offscreen render after initialization, survives StrictMode, and disposes on resize/unmount', async () => {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const toDataURL = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'toDataURL');
   Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {
     configurable: true,
@@ -116,7 +117,6 @@ test('publishes an offscreen render after initialization, survives StrictMode, a
 });
 
 async function mountExport(onCreated?: (preset: any) => void | Promise<void>) {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement('div');
   const root = createRoot(container);
   function Demo({ version = 0 }: { version?: number }) {

@@ -7,10 +7,17 @@ export * from '../shared/ready-events';
 export * from './Atlas';
 // Components
 export * from './components/AtlasAuto';
-export * from './components/AtlasContext';
+export { AtlasContext, BoundsContext } from './components/AtlasContext';
+export {
+  AnnotationPopup,
+  type AnnotationPopupProps,
+  HtmlAnchor,
+  type HtmlAnchorProps,
+} from './components/AnnotationPopup';
 export * from './components/BoxDraw';
 export * from './components/DevTools';
 export * from './components/HTMLPortal';
+export * from './components/AtlasImage';
 export * from './components/ImageService';
 export * from './components/MapAttribution';
 export * from './components/MapGeoJSON';
@@ -48,3 +55,16 @@ export * from './reconciler';
 export * from './types';
 // Other
 export * from './utility/can-drag';
+
+export { useCamera, useCameraState, useCameraTour, type CameraHandle } from './hooks/use-camera';
+export { HomeInset, type HomeInsetProps } from './components/HomeInset';
+export { ScrollTour, useTourState, type ScrollTourProps } from './components/ScrollTour';
+export { ImageLayout, type ImageLayoutProps } from './components/ImageLayout';
+export * from './components/AnnotationEditor';
+export * from './components/MapScaleBar';
+export * from './components/AllmapsLayer';
+export * from './hooks/use-allmaps';
+
+export * from './components/Marker';
+export * from './components/Path';
+export type { CameraTour, CameraStop, TourChapter, TourOptions, TourPlayback, TourState } from '../../camera-tour';

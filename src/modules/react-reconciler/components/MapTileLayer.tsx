@@ -1,5 +1,5 @@
 /* @refresh skip */
-import React, { useCallback, useMemo, useRef } from "react";
+import React, { useMemo, useRef } from "react";
 import type { CompositeResourceProps } from "../../../spacial-content/composite-resource";
 import { MapTilePyramid } from "../../../spacial-content/map-tile-pyramid";
 import { MapTiledImage } from "../../../spacial-content/map-tiled-image";
@@ -26,7 +26,7 @@ const createMapTiledImage = (props: any) =>
 registerAtlasElement("mapTiledImage", createMapTiledImage);
 registerAtlasElement("map-tiled-image", createMapTiledImage);
 import { DEFAULT_OSM_TILE_TEMPLATE } from "../../maps/tile-source";
-import type { MapTileSource, MapTileUrlContext } from "../../maps/types";
+import type { MapTileSource } from "../../maps/types";
 import { useMapProjectionContext } from "../hooks/use-map-projection";
 
 export type MapTileLayerProps = {
@@ -87,21 +87,10 @@ export const MapTileLayer: React.FC<MapTileLayerProps> = ({
 
 	const source = tileSource || tileUrlTemplate || DEFAULT_OSM_TILE_TEMPLATE;
 
-	// Function sources are called through a stable wrapper so that inline arrow functions
-	// do not cause the layer to rebuild on every render.
-	const functionSource = useRef<((ctx: MapTileUrlContext) => string) | null>(null);
-	functionSource.current = typeof source === "function" ? source : null;
-	const stableFunctionSource = useCallback(
-		(ctx: MapTileUrlContext) =>
-			functionSource.current ? functionSource.current(ctx) : "",
-		[],
-	);
-	const resolvedSource: MapTileSource =
-		typeof source === "function" ? stableFunctionSource : source;
 	const sourceKey =
-		typeof source === "string"
-			? source
-			: `function:${tileSourceKey === undefined ? "" : tileSourceKey}`;
+		typeof source === "function"
+			? `function:${tileSourceKey === undefined ? "" : tileSourceKey}`
+			: undefined;
 
 	const resolvedRenderOptions = useMemo<CompositeResourceProps>(
 		() => ({
@@ -120,7 +109,7 @@ export const MapTileLayer: React.FC<MapTileLayerProps> = ({
 		worldWidth: mapRect.width,
 		worldHeight: mapRect.height,
 		tileSize,
-		tileSource: resolvedSource,
+		tileSource: source,
 		sourceKey,
 		subdomains,
 		retina,

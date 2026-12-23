@@ -56,5 +56,3 @@ export function registerExtendedAtlasElements() {
   registerAtlasElement('warped-image', (props) => new WarpedImage(props));
   registerAtlasElement('warped-map-layer', (props) => new WarpedMapResource(props));
 }
-
-registerExtendedAtlasElements();

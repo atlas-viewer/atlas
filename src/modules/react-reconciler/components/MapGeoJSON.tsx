@@ -23,6 +23,8 @@ export type MapGeoJSONProps = {
 	 * size at every zoom level.
 	 */
 	markerSizeUnit?: "world" | "screen";
+	/** Keep line and polygon strokes legible at every zoom with "screen". */
+	strokeWidthUnit?: "world" | "screen";
 	/** Styles can be a function of the feature, to style by `feature.properties`. */
 	markerStyle?: StyleSource<BoxStyle>;
 	lineStyle?: StyleSource<GeometryStyle>;
@@ -64,6 +66,7 @@ export const MapGeoJSON: React.FC<MapGeoJSONProps> = ({
 	data,
 	markerSize = 8,
 	markerSizeUnit = "world",
+	strokeWidthUnit = "world",
 	markerStyle = DEFAULT_MARKER_STYLE,
 	lineStyle = DEFAULT_LINE_STYLE,
 	polygonStyle = DEFAULT_POLYGON_STYLE,
@@ -115,6 +118,7 @@ export const MapGeoJSON: React.FC<MapGeoJSONProps> = ({
 						width: worldMarkerSize,
 						height: worldMarkerSize,
 					},
+					relativeStyle: markerSizeUnit === "screen",
 					style: resolveStyle(markerStyle, item.feature),
 					...handlers,
 				});
@@ -125,6 +129,7 @@ export const MapGeoJSON: React.FC<MapGeoJSONProps> = ({
 				key: item.key,
 				interactive: isInteractive,
 				open: item.open,
+				relativeStyle: strokeWidthUnit === "screen",
 				target: { x: 0, y: 0, width: map.width, height: map.height },
 				points: item.points,
 				holes: item.holes,

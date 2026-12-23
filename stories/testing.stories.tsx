@@ -237,7 +237,7 @@ export const zoomDebug = () => {
   );
 };
 
-const preset = ['static-preset', { interactive: true }];
+const preset = ['static-preset', { interactive: true }] as const;
 
 export function testStaticRender() {
   const [rt, setRt] = useState<Runtime>();

@@ -1,25 +1,10 @@
-import { Runtime } from '../../../renderer/runtime';
+export { getRendererSummary, type RendererSummary } from '../../../diagnostics';
 import { World } from '../../../world';
 import { CompositeResource } from '../../../spacial-content/composite-resource';
 import { SingleImage } from '../../../spacial-content/single-image';
 import { TiledImage } from '../../../spacial-content/tiled-image';
 import { WorldObject } from '../../../world-objects/world-object';
 import { RuntimeDebugEvent } from './types';
-
-export type RendererSummary = {
-  rendererTypes: string[];
-  canvas: Array<{
-    type: string;
-    loadingQueue: number;
-    imagesPending: number;
-    imagesLoaded: number;
-    tasksRunning: number;
-    firstMeaningfulPaint: boolean;
-  }>;
-  webgl: Array<{
-    type: string;
-  }>;
-};
 
 export type ImageDiagnostic = {
   id: string;
@@ -51,22 +36,6 @@ export type CompositeFrameSelection = {
     }>;
   }>;
 };
-
-function flattenRenderers(renderer: any, out: any[] = []) {
-  if (!renderer) {
-    return out;
-  }
-
-  if (Array.isArray(renderer.renderers)) {
-    for (const child of renderer.renderers) {
-      flattenRenderers(child, out);
-    }
-    return out;
-  }
-
-  out.push(renderer);
-  return out;
-}
 
 function walkLayer(layer: any, out: ImageDiagnostic[], ownerId?: string, compositeId?: string) {
   if (!layer) {
@@ -143,29 +112,6 @@ export function collectImageDiagnostics(world: World): ImageDiagnostic[] {
   }
 
   return out;
-}
-
-export function getRendererSummary(runtime: Runtime): RendererSummary {
-  const renderers = flattenRenderers(runtime.renderer);
-
-  return {
-    rendererTypes: renderers.map((renderer) => renderer?.constructor?.name || 'UnknownRenderer'),
-    canvas: renderers
-      .filter((renderer) => typeof renderer?.loadingQueue !== 'undefined')
-      .map((renderer) => ({
-        type: renderer?.constructor?.name || 'CanvasRenderer',
-        loadingQueue: renderer.loadingQueue?.length || 0,
-        imagesPending: renderer.imagesPending || 0,
-        imagesLoaded: renderer.imagesLoaded || 0,
-        tasksRunning: renderer.tasksRunning || 0,
-        firstMeaningfulPaint: !!renderer.firstMeaningfulPaint,
-      })),
-    webgl: renderers
-      .filter((renderer) => typeof renderer?.gl !== 'undefined')
-      .map((renderer) => ({
-        type: renderer?.constructor?.name || 'WebGLRenderer',
-      })),
-  };
 }
 
 export function getCompositeSelectionsByFrame(

@@ -1,0 +1,634 @@
+diff --git a/presets/exhibition-preset/src/image-crop.test.ts b/presets/exhibition-preset/src/image-crop.test.ts
+index 0268974a..8ba8369a 100644
+--- a/presets/exhibition-preset/src/image-crop.test.ts
++++ b/presets/exhibition-preset/src/image-crop.test.ts
+@@ -4,6 +4,7 @@ import {
+   applyImageCrop,
+   applyImageCropResponse,
+   applyImageRotation,
++  constrainCropRegion,
+   displayRegionToImage,
+   fullImageRequest,
+   getEditableImageCrop,
+@@ -234,6 +235,26 @@ describe("image crop transform", () => {
+     },
+   );
+ 
++  test.each([
++    [90, { x: 100, y: 0, width: 900, height: 350 }],
++    [270, { x: 0, y: 200, width: 400, height: 600 }],
++  ])("constrains a drag to the displayed edges at %s degrees", (rotation, expected) => {
++    const dimensions = { width: 1000, height: 800 };
++    const displayDimensions = rotatedImageDimensions(dimensions.width, dimensions.height, rotation);
++    const before = imageRegionToDisplay({ x: 100, y: 200, width: 300, height: 150 }, dimensions, rotation);
++    const draft = constrainCropRegion({ ...before, width: 900.8, height: 1900.2 }, displayDimensions);
++    expect(draft.x + draft.width).toBe(displayDimensions.width);
++    expect(draft.y + draft.height).toBe(displayDimensions.height);
++    expect(displayRegionToImage(draft, dimensions, rotation)).toEqual(expected);
++    expect(imageRegionToDisplay(expected, dimensions, rotation)).toEqual(draft);
++  });
++
++  test("keeps the crop size when translating into an edge", () => {
++    expect(
++      constrainCropRegion({ x: -80, y: 780, width: 300, height: 150 }, { width: 1000, height: 800 }, true)
++    ).toEqual({ x: 0, y: 650, width: 300, height: 150 });
++  });
++
+   test("changes rotation without changing an existing crop", () => {
+     const transformed = transformImageRotation(getEditableImageCrop(fixture())!, 270);
+ 
+@@ -500,7 +521,7 @@ describe("crop transaction side effects", () => {
+   });
+ 
+   test("updates and exports an inline normalized SpecificResource", () => {
+-    const vault = new Vault();
++    const vault = new Vault({ history: true });
+     const canvasId = "https://example.org/canvas";
+     const manifest = {
+       id: "https://example.org/manifest",
+@@ -523,6 +544,7 @@ describe("crop transaction side effects", () => {
+       ],
+     };
+     vault.loadManifestSync(manifest.id, manifest as any);
++    vault.history!.clear();
+     const annotation = vault.get<any>({
+       id: "annotation-1",
+       type: "Annotation",
+@@ -541,6 +563,8 @@ describe("crop transaction side effects", () => {
+     );
+     expect(crop?.source.type).toBe("Image");
+ 
++    applyImageCropResponse(vault, crop!, canvas, { cancelled: true });
++    expect(vault.history!.getState().undo).toHaveLength(0);
+     applyImageCrop(vault, crop!, canvas, {
+       x: 40,
+       y: 50,
+@@ -568,6 +592,10 @@ describe("crop transaction side effects", () => {
+         height: 600,
+       },
+     });
++    expect(vault.history!.getState().undo).toHaveLength(1);
++    vault.undo();
++    const restored = vault.toPresentation3<any>({ id: manifest.id, type: "Manifest" });
++    expect(restored.items[0].items[0].items[0].body.selector.region).toBe("10,20,300,400");
+   });
+ 
+   test("rotates and exports an uncropped image", () => {
+diff --git a/presets/exhibition-preset/src/image-crop.ts b/presets/exhibition-preset/src/image-crop.ts
+index aa3c31b8..a5918430 100644
+--- a/presets/exhibition-preset/src/image-crop.ts
++++ b/presets/exhibition-preset/src/image-crop.ts
+@@ -82,6 +82,27 @@ export function parseCropRegion(value: unknown): CropRegion | null {
+   return { x, y, width, height };
+ }
+ 
++export function constrainCropRegion(
++  region: CropRegion,
++  dimensions: { width: number; height: number },
++  translate = false
++): CropRegion {
++  function constrainAxis(start: number, size: number, limit: number) {
++    if (translate) {
++      const length = Math.min(limit, Math.max(1, Math.round(size)));
++      return [Math.min(limit - length, Math.max(0, Math.round(start))), length] as const;
++    }
++
++    const origin = Math.min(limit - 1, Math.max(0, Math.round(start)));
++    const end = Math.min(limit, Math.max(origin + 1, Math.round(start + size)));
++    return [origin, end - origin] as const;
++  }
++
++  const [x, width] = constrainAxis(region.x, region.width, dimensions.width);
++  const [y, height] = constrainAxis(region.y, region.height, dimensions.height);
++  return { x, y, width, height };
++}
++
+ export function normaliseCropRegion(region: CropRegion): CropRegion {
+   const normalised = {
+     x: Math.max(0, Math.round(region.x)),
+diff --git a/presets/exhibition-preset/src/right-panels/ExhibitionImageCropEditor.tsx b/presets/exhibition-preset/src/right-panels/ExhibitionImageCropEditor.tsx
+index 4332ce08..2e6d5546 100644
+--- a/presets/exhibition-preset/src/right-panels/ExhibitionImageCropEditor.tsx
++++ b/presets/exhibition-preset/src/right-panels/ExhibitionImageCropEditor.tsx
+@@ -1,21 +1,13 @@
+ import { ActionButton, Modal } from "@manifest-editor/components";
+ import { MediaEditor } from "@manifest-editor/editors";
+ import { type EditorDefinition, useEditor } from "@manifest-editor/shell";
+-import { HTMLPortal } from "@atlas-viewer/atlas";
+-import { Vault } from "@iiif/helpers";
+-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+-import {
+-  AtlasStoreReactContext,
+-  CanvasPanel,
+-  useCanvas,
+-  useCurrentAnnotationActions,
+-  useRequestAnnotation,
+-  useVault,
+-  VaultProvider,
+-} from "react-iiif-vault";
++import { AtlasAuto, AtlasImage, HTMLPortal, ResizeWorldItem } from "@atlas-viewer/atlas/canvas";
++import { useEffect, useRef, useState } from "react";
++import { useCanvas, useVault } from "react-iiif-vault";
+ import {
+   applyImageRotation,
+   applyImageCropResponse,
++  constrainCropRegion,
+   displayRegionToImage,
+   type CropRegion,
+   type EditableImageCrop,
+@@ -179,12 +171,11 @@ function ImageCropModal({
+   vault: any;
+   onClose: () => void;
+ }) {
+-  const [service, setService] = useState<any>(() =>
+-    getServiceDimensions(crop.service) ? crop.service : null,
+-  );
++  const [service, setService] = useState<any>(() => (getServiceDimensions(crop.service) ? crop.service : null));
+   const [error, setError] = useState<string | null>(null);
+-  const [editing, setEditing] = useState(false);
+-  const [saving, setSaving] = useState(false);
++  const [draft, setDraft] = useState<CropRegion | null>(null);
++  const [saveError, setSaveError] = useState<string | null>(null);
++  const saving = useRef(false);
+ 
+   useEffect(() => {
+     let active = true;
+@@ -193,12 +184,7 @@ function ImageCropModal({
+         if (active) setService(resolved);
+       })
+       .catch((reason) => {
+-        if (active)
+-          setError(
+-            reason instanceof Error
+-              ? reason.message
+-              : "Unable to load the image service",
+-          );
++        if (active) setError(reason instanceof Error ? reason.message : "Unable to load the image service");
+       });
+     return () => {
+       active = false;
+@@ -206,70 +192,29 @@ function ImageCropModal({
+   }, [crop.service]);
+ 
+   const dimensions = getServiceDimensions(service);
+-  const sourceRegion =
+-    parseCropRegion(crop.selector.region) ||
+-    (dimensions
+-      ? { x: 0, y: 0, width: dimensions.width, height: dimensions.height }
+-      : null);
+-  const displayDimensions = dimensions
+-    ? rotatedImageDimensions(
+-        dimensions.width,
+-        dimensions.height,
+-        crop.selector.rotation,
+-      )
++  const savedRegion = parseCropRegion(crop.selector.region);
++  const sourceRegion = dimensions
++    ? constrainCropRegion(savedRegion ?? { x: 0, y: 0, ...dimensions }, dimensions)
+     : null;
+-  const initialRegion =
+-    dimensions && sourceRegion
+-      ? imageRegionToDisplay(
+-          sourceRegion,
+-          dimensions,
+-          crop.selector.rotation,
+-        )
+-      : null;
+-  const serviceId = service?.id || service?.["@id"];
++  const rotation = crop.selector.rotation;
++  const displayDimensions = dimensions ? rotatedImageDimensions(dimensions.width, dimensions.height, rotation) : null;
++  const region = dimensions && sourceRegion ? imageRegionToDisplay(draft ?? sourceRegion, dimensions, rotation) : null;
+ 
+-  const resolveRequest = useCallback(
+-    async (response: {
+-      cancelled?: boolean;
+-      boundingBox?: CropRegion | null;
+-    }) => {
+-      if (response.cancelled || !response.boundingBox || !dimensions)
+-        return setEditing(false);
+-      setSaving(true);
+-      setError(null);
+-      try {
+-        applyImageCropResponse(vault, { ...crop, service }, canvas, {
+-          ...response,
+-          boundingBox: displayRegionToImage(
+-            response.boundingBox,
+-            dimensions,
+-            crop.selector.rotation,
+-          ),
+-        });
+-        onClose();
+-      } catch (reason) {
+-        setError(
+-          reason instanceof Error
+-            ? reason.message
+-            : "The crop could not be saved",
+-        );
+-        setSaving(false);
+-      }
+-    },
+-    [canvas, crop, onClose, service, vault],
+-  );
+-  const showRequestError = useCallback(
+-    (message: string) => setError(message),
+-    [],
+-  );
++  const confirm = () => {
++    if (!draft || saving.current) return;
++    saving.current = true;
++    try {
++      applyImageCropResponse(vault, { ...crop, service }, canvas, { boundingBox: draft });
++      onClose();
++    } catch (reason) {
++      saving.current = false;
++      setSaveError(reason instanceof Error ? reason.message : "The crop could not be saved");
++    }
++  };
+ 
+   return (
+     <Modal
+-      title={
+-        parseCropRegion(crop.selector.region)
+-          ? "Edit image crop"
+-          : "Create image crop"
+-      }
++      title={savedRegion ? "Edit image crop" : "Create image crop"}
+       onClose={onClose}
+       className="max-w-5xl"
+       height="80vh"
+@@ -278,29 +223,60 @@ function ImageCropModal({
+       <div className="flex min-h-0 flex-1 flex-col p-4">
+         {error ? (
+           <CropError message={error} />
+-        ) : dimensions && displayDimensions && initialRegion && serviceId ? (
++        ) : dimensions && displayDimensions && sourceRegion && region ? (
+           <div className="relative min-h-0 flex-1 overflow-hidden rounded border border-gray-200 bg-gray-950">
+-            <VirtualCropCanvas
+-              crop={crop}
+-              service={service}
+-              dimensions={displayDimensions}
+-              initialRegion={initialRegion}
+-              editing={editing}
+-              onEditingChange={setEditing}
+-              onResolve={resolveRequest}
+-              onError={showRequestError}
+-            />
+-            {saving ? (
+-              <div className="absolute inset-0 z-20 grid place-items-center bg-black/40 text-sm font-semibold text-white">
+-                Saving crop…
+-              </div>
+-            ) : null}
++            <AtlasAuto
++              mode={draft ? "sketch" : "explore"}
++              homePaddingPx={16}
++              background="#030712"
++              onImageError={({ willRetry }) => {
++                if (!willRetry) setError("The full-size image request failed");
++              }}
++            >
++              <AtlasImage src={fullImageRequest(service, rotation)} {...displayDimensions}>
++                {draft ? null : <CropRegionPreview region={region} onChange={() => setDraft(sourceRegion)} />}
++              </AtlasImage>
++              {draft ? (
++                <ResizeWorldItem
++                  {...region}
++                  resizable
++                  constrain={(next, direction) =>
++                    constrainCropRegion(next, displayDimensions, direction === "translate")
++                  }
++                  onSave={(next) => setDraft(displayRegionToImage(next, dimensions, rotation))}
++                />
++              ) : null}
++            </AtlasAuto>
++            <div className="absolute bottom-3 right-3 z-20 flex gap-2 rounded bg-white p-2 shadow-lg">
++              {draft ? (
++                <>
++                  <ActionButton
++                    onPress={() => {
++                      setDraft(null);
++                      setSaveError(null);
++                    }}
++                  >
++                    Discard
++                  </ActionButton>
++                  <ActionButton primary onPress={confirm}>
++                    Confirm
++                  </ActionButton>
++                </>
++              ) : (
++                <ActionButton primary onPress={() => setDraft(sourceRegion)}>
++                  Change crop
++                </ActionButton>
++              )}
++            </div>
+           </div>
+         ) : (
+-          <div className="grid min-h-[20rem] flex-1 place-items-center text-sm text-gray-500">
+-            Loading full image…
+-          </div>
++          <div className="grid min-h-[20rem] flex-1 place-items-center text-sm text-gray-500">Loading full image…</div>
+         )}
++        {saveError ? (
++          <p role="alert" className="mt-3 text-sm text-red-800">
++            {saveError}
++          </p>
++        ) : null}
+         <div className="mt-3 flex justify-end">
+           <ActionButton onPress={onClose}>Cancel</ActionButton>
+         </div>
+@@ -309,271 +285,34 @@ function ImageCropModal({
+   );
+ }
+ 
+-function VirtualCropCanvas({
+-  crop,
+-  service,
+-  dimensions,
+-  initialRegion,
+-  editing,
+-  onEditingChange,
+-  onResolve,
+-  onError,
+-}: {
+-  crop: EditableImageCrop;
+-  service: any;
+-  dimensions: { width: number; height: number };
+-  initialRegion: CropRegion;
+-  editing: boolean;
+-  onEditingChange: (editing: boolean) => void;
+-  onResolve: (response: {
+-    cancelled?: boolean;
+-    boundingBox?: CropRegion | null;
+-  }) => Promise<void>;
+-  onError: (message: string) => void;
+-}) {
+-  const changeCropRef = useRef<() => void>(() => undefined);
+-  const virtualManifest = useMemo(
+-    () =>
+-      createVirtualCropManifest(
+-        crop,
+-        service,
+-        dimensions,
+-        crop.selector.rotation,
+-      ),
+-    [
+-      crop.annotationRef.id,
+-      crop.selector.rotation,
+-      dimensions.height,
+-      dimensions.width,
+-      service,
+-    ],
+-  );
+-  const temporaryVault = useMemo(() => {
+-    const nextVault = new Vault();
+-    nextVault.loadManifestSync(virtualManifest.id, virtualManifest);
+-    return nextVault;
+-  }, [virtualManifest]);
+-  const viewerControls = useMemo(
+-    () =>
+-      function ViewerControls() {
+-        return (
+-          <CropViewerControls
+-            bounds={{
+-              x: 0,
+-              y: 0,
+-              width: dimensions.width,
+-              height: dimensions.height,
+-            }}
+-            initialRegion={initialRegion}
+-            changeCropRef={changeCropRef}
+-            onEditingChange={onEditingChange}
+-            onResolve={onResolve}
+-            onError={onError}
+-          />
+-        );
+-      },
+-    [
+-      dimensions.height,
+-      dimensions.width,
+-      initialRegion.height,
+-      initialRegion.width,
+-      initialRegion.x,
+-      initialRegion.y,
+-      onEditingChange,
+-      onError,
+-      onResolve,
+-    ],
+-  );
+-
++function CropRegionPreview({ region, onChange }: { region: CropRegion; onChange: () => void }) {
+   return (
+-    <VaultProvider vault={temporaryVault}>
+-      <AtlasStoreReactContext.Provider value={null}>
+-        <CanvasPanel
+-          manifest={virtualManifest.id}
+-          startCanvas={virtualManifest.items[0]!.id}
+-          pagingEnabled={false}
+-          padding={0}
+-          components={{ ViewerControls: viewerControls }}
+-          annotations={
+-            editing ? null : (
+-              <CropRegionPreview
+-                region={initialRegion}
+-                onChange={() => changeCropRef.current()}
+-              />
+-            )
+-          }
+-        />
+-      </AtlasStoreReactContext.Provider>
+-    </VaultProvider>
+-  );
+-}
+-
+-function createVirtualCropManifest(
+-  crop: EditableImageCrop,
+-  service: any,
+-  dimensions: { width: number; height: number },
+-  rotation: unknown,
+-) {
+-  const manifestId = `${crop.annotationRef.id}/crop-editor/manifest`;
+-  const canvasId = `${manifestId}/canvas`;
+-  const pageId = `${canvasId}/painting-page`;
+-
+-  return {
+-    "@context": "http://iiif.io/api/presentation/3/context.json",
+-    id: manifestId,
+-    type: "Manifest",
+-    label: { en: ["Image crop editor"] },
+-    items: [
+-      {
+-        id: canvasId,
+-        type: "Canvas",
+-        width: dimensions.width,
+-        height: dimensions.height,
+-        items: [
+-          {
+-            id: pageId,
+-            type: "AnnotationPage",
+-            items: [
+-              {
+-                id: `${pageId}/painting`,
+-                type: "Annotation",
+-                motivation: "painting",
+-                target: canvasId,
+-                body: {
+-                  id: fullImageRequest(service, rotation),
+-                  type: "Image",
+-                  format: "image/jpeg",
+-                  width: dimensions.width,
+-                  height: dimensions.height,
+-                },
+-              },
+-            ],
+-          },
+-        ],
+-      },
+-    ],
+-  };
+-}
+-
+-function CropViewerControls({
+-  bounds,
+-  initialRegion,
+-  changeCropRef,
+-  onEditingChange,
+-  onResolve,
+-  onError,
+-}: {
+-  bounds: CropRegion;
+-  initialRegion: CropRegion;
+-  changeCropRef: React.MutableRefObject<() => void>;
+-  onEditingChange: (editing: boolean) => void;
+-  onResolve: (response: {
+-    cancelled?: boolean;
+-    boundingBox?: CropRegion | null;
+-  }) => Promise<void>;
+-  onError: (message: string) => void;
+-}) {
+-  const popup = useMemo(() => <CropRequestActions />, []);
+-  const { requestAnnotation, cancelRequest, requestId, isActive, busy } =
+-    useRequestAnnotation();
+-  const cancelRef = useRef(cancelRequest);
+-  cancelRef.current = cancelRequest;
+-
+-  useEffect(() => () => cancelRef.current(), []);
+-
+-  const changeCrop = () => {
+-    onEditingChange(true);
+-    requestAnnotation({
+-      type: "box",
+-      bounds,
+-      selector: initialRegion,
+-      annotationPopup: popup,
+-    })
+-      .then((response) => {
+-        if (response) return onResolve(response);
+-        onEditingChange(false);
+-      })
+-      .catch((reason) => {
+-        onEditingChange(false);
+-        onError(
+-          reason instanceof Error
+-            ? reason.message
+-            : "The crop editor could not be opened",
+-        );
+-      });
+-  };
+-  changeCropRef.current = changeCrop;
+-
+-  return isActive ? null : (
+-    <div className="absolute bottom-3 right-3 z-20 rounded bg-white p-2 shadow-lg">
+-      <ActionButton
+-        primary
+-        isDisabled={!requestId || busy}
+-        onPress={changeCrop}
+-      >
+-        Change crop
+-      </ActionButton>
+-    </div>
+-  );
+-}
+-
+-function CropRegionPreview({
+-  region,
+-  onChange,
+-}: {
+-  region: CropRegion;
+-  onChange: () => void;
+-}) {
+-  const Box = "box" as any;
+-  return (
+-    <>
+-      <Box
+-        html
+-        relativeStyle
+-        interactive={false}
+-        target={region}
++    <HTMLPortal target={region} relative interactive>
++      <button
++        type="button"
++        aria-label="Change crop"
++        title="Change crop"
++        onClick={onChange}
++        className="absolute inset-0 cursor-pointer bg-transparent text-left"
+         style={{
+-          backgroundColor: "rgba(250, 204, 21, 0.18)",
+-          border: "6px solid #facc15",
+-          boxShadow:
+-            "inset 0 0 0 2px #111827, inset 0 0 20px rgba(250, 204, 21, 0.65)",
+-          boxSizing: "border-box",
++          background: "rgba(250, 204, 21, 0.18)",
++          border: "2px solid #facc15",
++          boxShadow: "inset 0 0 0 2px #111827, inset 0 0 20px rgba(250, 204, 21, 0.65)",
++          padding: 0,
+         }}
+-      />
+-      <HTMLPortal target={region} relative interactive>
+-        <button
+-          type="button"
+-          aria-label="Change crop"
+-          title="Change crop"
+-          onClick={onChange}
+-          className="absolute inset-0 cursor-pointer bg-transparent text-left"
+-          style={{ border: 0, padding: 0 }}
++      >
++        <span
++          className="absolute left-2 top-2 rounded px-3 py-1.5 text-sm font-semibold shadow-lg"
++          style={{
++            background: "rgba(17, 24, 39, 0.94)",
++            border: "2px solid #fde047",
++            color: "#fde047",
++          }}
+         >
+-          <span
+-            className="absolute left-2 top-2 rounded px-3 py-1.5 text-sm font-semibold shadow-lg"
+-            style={{
+-              background: "rgba(17, 24, 39, 0.94)",
+-              border: "2px solid #fde047",
+-              color: "#fde047",
+-            }}
+-          >
+-            Change crop
+-          </span>
+-        </button>
+-      </HTMLPortal>
+-    </>
+-  );
+-}
+-
+-function CropRequestActions() {
+-  const { saveAnnotation, cancelRequest } = useCurrentAnnotationActions();
+-  return (
+-    <div className="flex gap-2 rounded bg-white p-2 shadow-lg">
+-      <ActionButton onPress={() => cancelRequest()}>Discard</ActionButton>
+-      <ActionButton primary onPress={saveAnnotation}>
+-        Confirm
+-      </ActionButton>
+-    </div>
++          Change crop
++        </span>
++      </button>
++    </HTMLPortal>
+   );
+ }
+ 

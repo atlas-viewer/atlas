@@ -1,3 +1,4 @@
+import { Box, type BoxProps } from '../objects/box';
 import { Paint, Paintable, PaintSelectionOptions } from './paint';
 import { AbstractObject } from './abstract-object';
 import {
@@ -14,6 +15,7 @@ import { BaseObject } from '../objects/base-object';
 import { SpacialContent } from '../spacial-content';
 import { Geometry } from '../objects/geometry';
 import { BoxSelectionIndex } from './box-selection-index';
+import type { World } from '../world';
 
 function rotate(cx: number, cy: number, x: number, y: number, angle: number) {
   const radians = (Math.PI / 180) * angle,
@@ -111,6 +113,10 @@ export type HitTestCullingDebugEvent = {
 
 export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
   id: string;
+  /** Owning root world, if this object is directly attached to one. */
+  __world?: World;
+  readonly isContainer?: boolean;
+  containsPoint?(x: number, y: number): boolean;
   type = 'world-object';
   scale: number;
   layers: Paintable[];
@@ -160,8 +166,25 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
   private boxSelection?: BoxSelectionIndex;
   private selectionLayers?: Paintable[];
   private selectionLayerCount = -1;
+  private layerMembership?: Set<Paintable>;
+  private membershipLayers?: Paintable[];
+  private membershipCount = -1;
+
+  private getLayerMembership() {
+    if (!this.layerMembership || this.membershipLayers !== this.layers || this.membershipCount !== this.layers.length) {
+      this.layerMembership = new Set(this.layers);
+      this.membershipLayers = this.layers;
+      this.membershipCount = this.layers.length;
+    }
+    return this.layerMembership;
+  }
 
   /** Eagerly invalidate a child's layout/paint-footprint cache. Mutable point edits are also detected at query time. */
+  invalidatePaint() {
+    if(this.__world)this.__world.triggerRepaint();
+    else this.__owner.value?.invalidatePaint();
+  }
+
   invalidateLayerSelection() {
     this.boxSelection = undefined;
   }
@@ -241,40 +264,37 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
     if (item.points[0] === 0) {
       item.points.set(this.points);
     }
-    item.__owner.value = this;
-
     this.addLayers([item]);
   }
 
   removeChild(item: Paintable) {
-    if (this.layers.includes(item)) item.dispose?.();
-    this.layers = this.layers.filter((layer) => layer !== item);
+    const index = this.layers.indexOf(item);
+    if (index === -1) return;
+    this.layers.splice(index, 1);
+    this.layerMembership = undefined;
+    if (item.__owner.value === this) item.__owner.value = undefined;
+    item.dispose?.();
     this.invalidateLayerSelection();
-    this.filteredPointsBuffer = dna(this.layers.length * 5);
   }
 
   insertBefore(item: Paintable, before: Paintable) {
-    const index = this.layers.indexOf(before);
-    if (index === -1) {
-      return;
+    if (item === before || !this.layers.includes(before)) return;
+    const oldIndex = this.layers.indexOf(item);
+    if (oldIndex !== -1) this.layers.splice(oldIndex, 1);
+    else {
+      this.addLayers([item]);
+      this.layers.pop();
     }
-    if (this.layers.indexOf(item) !== -1) {
-      return;
-    }
-
-    // const beforeLayers = this.layers.slice(0, index - 1);
-    const beforeLayers = this.layers.slice(0, index);
-    const afterLayers = this.layers.slice(index);
-
-    this.layers = [...beforeLayers, item, ...afterLayers];
-    item.__owner.value = this;
+    this.layers.splice(this.layers.indexOf(before), 0, item);
+    this.membershipCount = this.layers.length;
+    this.invalidateLayerSelection();
   }
 
   hideInstance() {
     console.warn('hideInstance: not yet implemented');
   }
 
-  getObjectsAt(target: Strand, all?: boolean): Paintable[] {
+  getObjectsAt(target: Strand, all?: boolean, scaleFactor = 1): Paintable[] {
     const rawTarget = target;
     // Rotating `target` itself here is unrelated to the widening below --
     // this maps a real click point into *this* node's own local space,
@@ -315,27 +335,23 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
 
     const local = this.hitTargetBuffer;
     local[0] = target[0];
-    local[1] = target[1] - this.x;
-    local[2] = target[2] - this.y;
-    local[3] = target[3] - this.x;
-    local[4] = target[4] - this.y;
-    const layers = this.getBoxSelection().query(local, 1, false);
+    local[1] = (target[1] - this.x) / this.scale;
+    local[2] = (target[2] - this.y) / this.scale;
+    local[3] = (target[3] - this.x) / this.scale;
+    local[4] = (target[4] - this.y) / this.scale;
+    const localScale = scaleFactor * this.scale;
+    const layers = this.getBoxSelection().query(local, localScale, false);
     const len = layers.length;
     const objects: Paintable[] = [];
     for (let index = 0; index < len; index++) {
       const layer = layers[index] as SpacialContent | WorldObject;
 
       if (all && (layer as Geometry).isShape) {
-        const t = transform(layer.points, translate(this.x, this.y));
-        const int = (layer as Geometry).intersects([target[1] - t[1], target[2] - t[2]]);
-        if (!int) continue;
+        const point: [number, number] = [local[1] - layer.points[1], local[2] - layer.points[2]];
+        if (!(layer as Geometry).intersects(point, localScale)) continue;
       }
 
-      const filter = hidePointsOutsideRegion(
-        transform(layer.points, translate(this.x, this.y)),
-        target,
-        this.filteredPointsBuffer
-      );
+      const filter = hidePointsOutsideRegion(layer.points, local, this.filteredPointsBuffer);
 
       if (filter[0] !== 0) {
         objects.push(layer as SpacialContent);
@@ -343,7 +359,7 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
 
       if (all) {
         const object = layer as WorldObject;
-        objects.push(...object.getObjectsAt(target, all));
+        objects.push(...object.getObjectsAt(local, all, localScale));
       }
     }
     return objects;
@@ -636,12 +652,34 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
     return arr;
   }
 
+  /** Insert a group of regions with one selection cache invalidation. */
+  addBoxes(regions: readonly (BoxProps['target'] & {id?:string})[], options:Omit<Partial<BoxProps>,'target'|'id'>={}) {
+    const boxes=regions.map(target=>new Box({...options,id:target.id,target}));
+    this.addLayers(boxes);
+    return boxes;
+  }
+
   addLayers(paintables: Paintable[]) {
-    const paintablesToAdd = [];
+    const paintablesToAdd: Paintable[] = [];
+    const existing = this.getLayerMembership();
     for (const paintable of paintables) {
-      if (this.layers.indexOf(paintable) !== -1) {
+      if (paintable instanceof WorldObject && paintable.isContainer && !this.isContainer) {
+        throw new TypeError('AtlasContainer cannot be nested in a legacy WorldObject; attach it to World or another AtlasContainer');
+      }
+      if (existing.has(paintable)) {
         continue;
       }
+      existing.add(paintable);
+      const previousOwner = paintable.__owner.value;
+      if (previousOwner && previousOwner !== this) {
+        const previousIndex = previousOwner.layers.indexOf(paintable);
+        if (previousIndex !== -1) {
+          previousOwner.layers.splice(previousIndex, 1);
+          previousOwner.layerMembership = undefined;
+          previousOwner.invalidateLayerSelection();
+        }
+      }
+      paintable.__owner.value = this;
       paintablesToAdd.push(paintable);
       // Check for crop.
       if (
@@ -668,10 +706,15 @@ export class WorldObject extends BaseObject<WorldObjectProps, Paintable> {
       }
     }
 
-    this.layers = this.layers.concat(paintablesToAdd);
+    if (!paintablesToAdd.length) return;
+    for (const paintable of paintablesToAdd) this.layers.push(paintable);
+    this.membershipCount = this.layers.length;
     this.invalidateLayerSelection();
+    this.invalidatePaint();
 
-    this.filteredPointsBuffer = dna(this.layers.length * 5);
+    if (this.filteredPointsBuffer.length < this.layers.length * 5) {
+      this.filteredPointsBuffer = dna(Math.max(this.layers.length * 5, this.filteredPointsBuffer.length * 2));
+    }
   }
 
   getScheduledUpdates(target: Strand, scaleFactor: number): Array<() => void | Promise<void>> {

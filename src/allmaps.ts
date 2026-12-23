@@ -9,7 +9,7 @@ import type { MapBounds, MapGeoJSONInput } from './modules/maps/types';
 import { validateResourceMask } from './modules/maps/warped/mesh';
 import { createWarpTransformer } from './modules/maps/warped/transformer';
 import type { WarpControlPoint, WarpTransformationType, WarpTransformer } from './modules/maps/warped/types';
-import type { MapWarpedImageService } from './modules/react-reconciler/components/MapWarpedImage';
+import type { MapWarpedImageService } from './modules/maps/warped/service-levels';
 
 type Point = [number, number];
 export type LoadedAllmapsMap = {
@@ -44,7 +44,7 @@ function point(value: unknown): Point {
 }
 function httpUrl(value: unknown, base?: string): string {
   if (typeof value !== 'string') throw new Error('Expected an HTTP(S) URL.');
-  const url = new URL(value, base);
+  const url = new URL(value, base || undefined);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
     throw new Error('Use an HTTP(S) URL without credentials.');
   return url.href;
@@ -96,11 +96,22 @@ async function iiifAnnotationUrl(doc: Record<string, unknown>): Promise<string> 
   return `https://annotations.allmaps.org/${isManifest ? 'manifests' : 'images'}/${hash}`;
 }
 
-async function readAnnotations(url: string, signal: AbortSignal) {
+export type AllmapsInput = string | object;
+export type AllmapsOptions = {
+  signal?: AbortSignal;
+  /** Previously loaded IIIF info.json documents. */
+  services?: readonly object[];
+};
+
+async function readAnnotations(input: AllmapsInput, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const inline = typeof input === 'string' ? undefined : object(input);
+  let url = typeof input === 'string' ? annotationUrl(input) : typeof inline?.id === 'string' ? inline.id : '';
   const annotations: Record<string, unknown>[] = [];
   const visited = new Set<string>();
   async function visit(value: unknown, base: string): Promise<void> {
     let doc = typeof value === 'string' ? ({ id: value } as Record<string, unknown>) : object(value);
+    signal.throwIfAborted();
     if (!doc.body && !Array.isArray(doc.items)) {
       const href = httpUrl(doc.id ?? doc['@id'], base);
       if (visited.has(href)) return;
@@ -122,7 +133,7 @@ async function readAnnotations(url: string, signal: AbortSignal) {
       throw new Error('Expected a georeference Annotation or AnnotationPage.');
     }
   }
-  let doc = await fetchJson(url, signal);
+  let doc = inline ?? (await fetchJson(url, signal));
   if (doc.type !== 'Annotation' && doc.type !== 'AnnotationPage') {
     url = await iiifAnnotationUrl(doc);
     doc = await fetchJson(url, signal);
@@ -226,9 +237,9 @@ function serviceInfo(info: Record<string, unknown>, id: string): MapWarpedImageS
       `${id}: ${tileCount} tile meshes exceeds the 30,000 tile limit; native viewport-lazy mesh creation is needed.`
     );
   const context = JSON.stringify(info['@context']);
-  const version3 = info.type === 'ImageService3' || context?.includes('/image/3/');
+  const version3 = info.version3 === true || info.type === 'ImageService3' || context?.includes('/image/3/');
   return {
-    id: httpUrl(info.id ?? info['@id'] ?? id),
+    id: serviceBase(info.id ?? info['@id'] ?? id),
     width: info.width,
     height: info.height,
     tiles,
@@ -308,10 +319,43 @@ function fitMaps(maps: LoadedAllmapsMap[]) {
     frameHeight: (2400 * (bottom - top)) / (right - left),
   };
 }
-/** Resolve an Allmaps/IIIF URL in a browser. Abort with `signal`; failed sheets become warnings. */
-export async function loadAllmaps(input: string, signal: AbortSignal): Promise<LoadedAllmaps> {
-  const { url, annotations } = await readAnnotations(annotationUrl(input), signal);
+function serviceBase(value: unknown) {
+  return httpUrl(value)
+    .replace(/\/info\.json\/?$/, '')
+    .replace(/\/$/, '');
+}
+
+/** Validate an inline IIIF pyramid or discover its metadata for warped rendering. */
+export async function loadWarpedImageService(input: string | object, signal = new AbortController().signal) {
+  signal.throwIfAborted();
+  const inline = typeof input === 'string' ? undefined : object(input);
+  const id = serviceBase(inline ? inline.id ?? inline['@id'] : input);
+  const info = inline ?? (await fetchJson(`${id}/info.json`, signal));
+  signal.throwIfAborted();
+  return serviceInfo(info, id);
+}
+
+/** Parse an annotation or annotation page, fetching only missing linked documents and image metadata. */
+export function parseAllmaps(input: object, options?: AllmapsOptions) {
+  return loadAllmaps(input, options);
+}
+
+/** Load a URL or a georeference document. Failed sheets become warnings. */
+export async function loadAllmaps(
+  input: AllmapsInput,
+  options: AbortSignal | AllmapsOptions = {}
+): Promise<LoadedAllmaps> {
+  const { signal = new AbortController().signal, services: supplied = [] } =
+    'aborted' in options ? { signal: options, services: [] } : options;
+  const { url, annotations } = await readAnnotations(input, signal);
+  signal.throwIfAborted();
   const services = new Map<string, Promise<MapWarpedImageService>>();
+  const metadata = new Map(
+    supplied.map((value) => {
+      const info = object(value);
+      return [serviceBase(info.id ?? info['@id']), info] as const;
+    })
+  );
   const warnings: string[] = [];
   const maps: LoadedAllmapsMap[] = [];
   for (const [index, annotation] of annotations.entries()) {
@@ -323,15 +367,13 @@ export async function loadAllmaps(input: string, signal: AbortSignal): Promise<L
         target.source && typeof target.source === 'object'
           ? object(target.source)
           : object(Array.isArray(target.service) ? target.service[0] : undefined);
-      const serviceId = httpUrl(source.id ?? source['@id'])
-        .replace(/\/info\.json\/?$/, '')
-        .replace(/\/$/, '');
-      if (!services.has(serviceId))
-        services.set(
-          serviceId,
-          fetchJson(`${serviceId}/info.json`, signal).then((info) => serviceInfo(info, serviceId))
-        );
+      const serviceId = serviceBase(source.id ?? source['@id']);
+      if (!services.has(serviceId)) {
+        const info = metadata.get(serviceId) ?? (source.tiles ? source : serviceId);
+        services.set(serviceId, loadWarpedImageService(info, signal));
+      }
       const service = await services.get(serviceId)!;
+      signal.throwIfAborted();
       if (
         (source.width !== undefined && source.width !== service.width) ||
         (source.height !== undefined && source.height !== service.height)

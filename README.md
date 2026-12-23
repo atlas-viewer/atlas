@@ -6,6 +6,8 @@ Use it for a single scanned page, a spread of pages, an image with annotations, 
 
 [Getting started](#getting-started) · [IIIF images](#iiif-images) · [React](#react) · [API reference](#api-reference) · [Development](#development)
 
+Upgrading from v3? Read the [compatibility and migration notes](docs/v4-readiness.md) before changing your imports.
+
 ## Installation
 
 ```sh
@@ -16,19 +18,32 @@ Choose the entry point that fits your application:
 
 | Import                           | Use it for                                                                                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@atlas-viewer/atlas/core`       | `createViewer()` for a React-free Canvas viewer with an HTML overlay. Also includes the standalone APIs and additional renderers.                                                           |
+| `@atlas-viewer/atlas/iiif`       | Image service, preload and manifest helpers. Manifest helpers require a global IIIF Vault.                                                                                       |
+| `@atlas-viewer/atlas/polygon-editor/react` | JSX editing and [input for an existing helper](docs/polygon-editor-migration.md). |
+| `@atlas-viewer/atlas/polygon-editor` | Edit one polygon or open path with the optional `polygon-editor@^1` peer. |
+| `@atlas-viewer/atlas/scene`      | Scene objects, polygons, coordinate conversion and visible regions. |
+| `@atlas-viewer/atlas/maps`       | Projection, tile source and warped map utilities.                                                                                                                                           |
 | `@atlas-viewer/atlas/standalone` | `atlas()` and the core rendering APIs. No React or reconciler runtime imports.                                                                                                              |
 | `@atlas-viewer/atlas`            | The full browser package, including `<Atlas>`, `<AtlasAuto>`, HTML overlays, and devtools. Also exports `atlas()`.                                                                          |
 | `@atlas-viewer/atlas/react`      | React scene rendering when your application owns the DOM shell. Includes `ReactAtlas`, scene components, hooks, and presets; excludes `<Atlas>`, `<AtlasAuto>`, `HTMLPortal`, and devtools. |
 
 ES modules, CommonJS, and TypeScript declarations are included. The viewer runs in a browser: create it after its element is mounted. In an application with server rendering, initialise it in a client effect.
 
-For the React examples, also install the React integration dependencies:
+For React, explicitly install the matching reconciler in your application, including when upgrading from v3. Atlas keeps it optional for React-free installations.
 
 ```sh
-npm install react react-dom react-reconciler @iiif/helpers
+# React 19.2 and later in the 19.x series
+npm install react@^19.2 react-dom@^19.2 react-reconciler@~0.33.0
+
+# React 18.3.1
+npm install react@^18.3.1 react-dom@^18.3.1 react-reconciler@0.29.2
+
+# Applications pinned to React 18.2
+npm install react@18.2.0 react-dom@18.2.0 react-reconciler@0.29.0
 ```
 
-Use a reconciler version compatible with your application's React version. This repository develops and tests with React 19 and `react-reconciler` 0.33. The package currently declares React, the reconciler, and IIIF helpers as peer dependencies, so some package managers also install them for standalone consumers. The `/standalone` entry does not import them at runtime.
+Standalone viewers can omit React. Image API viewers work without Vault. The legacy Presentation helpers use the host’s global Vault and load their bundled thumbnail helper on demand. See the [v4 integration guide](docs/v4-integration.md) for migration examples and polygon editing guidance.
 
 ## Getting started
 
@@ -296,7 +311,11 @@ export function ViewerWithControls() {
 
 `onCreated` means the runtime exists. `onReady` reports readiness for the current rendering cycle; it does not mean that every tile at every zoom level has downloaded. Use normal labelled HTML controls and include an image description or transcription where appropriate: canvas pixels do not provide that information to assistive technology.
 
-Components inside the Atlas scene can use `useRuntime()`, `useAtlas()`, and the frame hooks. Hooks return an undefined runtime until one is available. Application React contexts do not automatically cross into the separate Atlas reconciler root; pass values as props or provide the context inside the scene. Use `HTMLPortal` when HTML needs to be anchored to a region in world coordinates.
+Components inside the Atlas scene can use `useRuntime()`, `useAtlas()`, and the frame hooks. Hooks return an undefined runtime until one is available. Application React contexts do not automatically cross into the separate Atlas reconciler root; pass values as props or provide the context inside the scene. Use `HTMLPortal` to place HTML inside a world rectangle. Use `AnnotationPopup` for a note or interactive controls beside it.
+
+### Aligning images without map coordinates
+
+Use `createImageRegistration()` to align a scan with another image using matching pixel coordinates. Pass the result to `WarpedImage` inside a clipped `AtlasContainer`. See [Aligning two scans](docs/refresh.md#aligning-two-scans) for supported renderers and the Hokusai comparison.
 
 ### Warped maps over an unchanged IIIF image
 
@@ -405,10 +424,20 @@ In React, place a box or shape alongside the image inside its `world-object`. Bo
 
 Atlas can draw and hit-test these regions. Your application owns annotation data, editing, and persistence. `BoxDraw` and `RegionHighlight` provide React helpers; `Box` and `Geometry` are the corresponding lower-level building blocks.
 
+To show a note beside the selected annotation, render `AnnotationPopup` alongside the scene inside `Atlas` or `AtlasAuto`. Pass the annotation rectangle in world coordinates. The popup follows the camera and flips sides near an edge. Remove the component to dismiss it.
+
+```tsx
+{selected && (
+  <AnnotationPopup region={selected.region} placement="top" offset={12}>
+    <button onClick={() => setSelected(null)}>{selected.label} ×</button>
+  </AnnotationPopup>
+)}
+```
+
 For page-by-page navigation, author a zone with explicit bounds:
 
 ```tsx
-<Atlas width={800} height={600} interactionMode="pdf-scroll-zone">
+<Atlas width={800} height={600}>
   <zone id="page-1" x={0} y={0} width={800} height={1103}>
     <world-object id="page-1-image" width={800} height={1103}>
       <world-image uri="/page-1.jpg" target={{ width: 800, height: 1103 }} display={{ width: 800, height: 1103 }} />
@@ -599,6 +628,7 @@ See [loading configuration](src/modules/shared/image-loading-config.ts), [Canvas
 | `AtlasAuto`                               | Measured viewer with numeric or CSS string dimensions, optional `aspectRatio` and `resizeHash`.                                                         |
 | `ImageService`                            | Load a service by `id`, with `width`, `height`, optional placement, `rotation`, `scale`, `crop`, `enableSizes`, `enableThumbnail`, and `renderOptions`. |
 | `TileSet`                                 | Render an already loaded `GetTile` through its `tiles` prop. Also takes display dimensions, placement, crop, and render options.                        |
+| `AnnotationPopup`                         | Position HTML beside a world-space `region` inside `Atlas` or `AtlasAuto`. Supports `placement`, `offset` and `padding`.                                   |
 | `HTMLPortal`                              | Anchor HTML to a scene region using `target`. Requires the full root entry.                                                                             |
 | `BoxDraw`, `RegionHighlight`              | Region drawing and highlighting helpers.                                                                                                                |
 | `MapObject`, `MapTileLayer`, `MapGeoJSON` | Map projection context, tile layers, and GeoJSON content.                                                                                               |
@@ -611,7 +641,7 @@ Common `<Atlas>` props beyond dimensions:
 | `background`, `className`, `containerStyle`, `containerProps`, `overlayStyle`, `htmlChildren` | DOM appearance, attributes, and controls.                                                                                                                |
 | `onCreated(preset)`, `onReady(event)`, `onImageError(event)`                                  | Runtime creation, rendering readiness, and pixel request errors.                                                                                         |
 | `homePosition`, `homePaddingPx`, `homeCover`, `homeOnResize`                                  | Home fitting.                                                                                                                                            |
-| `controllerConfig`, `interactionMode`                                                         | Input configuration; mode is `'popmotion'` by default or `'pdf-scroll-zone'`.                                                                            |
+| `controllerConfig`                                                                            | Configure pan, zoom and other input handling with `PopmotionControllerConfig`.                                                                          |
 | `runtimeOptions`, `mode`                                                                      | Runtime constraints and viewer mode: `'explore'`, `'sketch'`, or `'static'`.                                                                             |
 | `viewRotation`, `filters`                                                                     | Camera rotation and image appearance. Filter keys include `brightness`, `contrast`, `grayscale`, `hueRotate`, `invert`, `saturate`, `sepia`, and `blur`. |
 | `idle`, `loadWhenVisible`, `imageLoading`                                                     | Rendering and image loading policy.                                                                                                                      |
@@ -657,7 +687,6 @@ Compare aligned scene content with an arbitrary-angle, viewport-relative divider
 | `HomeNavigatorRenderer(canvas, options?)`                | Paint an overview of the scene.                                             |
 | `BrowserEventManager(element, runtime)`                  | Translate browser input into scene events. Call `stop()` when disposing it. |
 | `popmotionController(config?)`                           | Default pan, zoom, and touch controls.                                      |
-| `pdfScrollZoneController(config?)`                       | Scrolling and navigation between authored zones.                            |
 | `GridBuilder`                                            | Lay out content in rows or columns.                                         |
 | `ImageTexture`                                           | Supply image content from a custom texture function.                        |
 | `MapTiledImage`, `createMapProjection`, `resolveTileUrl` | Map tile content, geographic projection, and tile URL construction.         |
@@ -687,12 +716,16 @@ pnpm install
 pnpm storybook
 ```
 
-The Vite server uses port 3010. Useful checks:
+The Vite server defaults to port 3010. The front page links to eighteen interactive examples at `/#examples` and documentation at `/#docs`. Open `/lab.html` for the StoryLite catalogue. The [refresh guide](docs/refresh.md) covers the camera API, demand rendering, cache budgets, nested frames and benchmarks.
+
+Useful checks include the following commands.
 
 ```sh
 pnpm test --run       # Unit and integration tests
 pnpm build           # ESM, CommonJS, and declarations
 pnpm lint            # Package publishing checks (publint)
+pnpm typecheck        # Check published entries, tests and stories
+pnpm check:standalone # Verify the built entry without React
 pnpm check:react      # Verify the React entry's dependency boundaries
 ```
 

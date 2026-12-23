@@ -1,3 +1,7 @@
+import { observeRenderer, type RendererChoice, type RendererStatus } from '../../diagnostics';
+import { presetRegistry } from './presets/registry';
+import { applyInitialView, bindKeyboard, type InitialView, type KeyboardOptions, type NavigatorOptions } from '../../viewer-controls';
+import {connectCamera, type CameraHandle} from './hooks/use-camera';
 import { DnaFactory, type Projection } from '@atlas-viewer/dna';
 import type React from 'react';
 import { lazy, memo, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +12,6 @@ import {
   navigatorToWorldPoint,
   rotatedNavigatorToWorldPoint,
 } from '../navigator-renderer/navigator-geometry';
-import type { PdfScrollZoneControllerConfig } from '../pdf-scroll-zone-controller/pdf-scroll-zone-controller';
 import type { PopmotionControllerConfig } from '../popmotion-controller/popmotion-controller';
 import type { AtlasImageLoadErrorEvent } from '../shared/image-load-events';
 import type { ImageLoadingConfig } from '../shared/image-loading-config';
@@ -52,12 +55,19 @@ function getReadyRenderer(renderer: unknown): AtlasReadyRenderer {
 }
 
 export type AtlasProps = {
+  camera?: CameraHandle;
+  initialView?: InitialView;
+  keyboard?: boolean | KeyboardOptions;
+  motion?: RuntimeOptions['motion'];
   debug?: boolean;
   mode?: ViewerMode;
   /** Enable the Hand tool while keeping selectors mounted in sketch mode. */
   sketchPanOverride?: boolean;
   onCreated?: (ctx: Preset) => void | Promise<void>;
   resetWorldOnChange?: boolean;
+  /** auto tries WebGL first. Omitting renderer preserves the existing Canvas default. */
+  renderer?: RendererChoice;
+  onRendererChange?: (status: RendererStatus) => void;
   unstable_webglRenderer?: boolean;
   onWebGLFallback?: (event: AtlasWebGLFallbackEvent) => void;
   onReady?: (event: AtlasReadyEvent) => void;
@@ -76,8 +86,9 @@ export type AtlasProps = {
   overlayStyle?: any;
   containerStyle?: any;
   containerProps?: any;
-  controllerConfig?: PopmotionControllerConfig | PdfScrollZoneControllerConfig;
-  interactionMode?: 'popmotion' | 'pdf-scroll-zone';
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
+  controllerConfig?: PopmotionControllerConfig;
   renderPreset?: PresetNames | Presets;
   hideInlineStyle?: boolean;
   homeCover?: true | false | 'start' | 'end';
@@ -91,8 +102,14 @@ export type AtlasProps = {
   homePaddingPx?: number | { left?: number; right?: number; top?: number; bottom?: number };
   className?: string;
   background?: string;
+  /** Enable the navigator, optionally with its display settings. */
+  navigator?: boolean | AtlasProps['navigatorOptions'];
+  homePadding?: AtlasProps['homePaddingPx'];
+  maxOverZoom?: RuntimeOptions['maxOverZoom'];
+  frameMode?: RuntimeOptions['frameMode'];
+  dpi?: number;
   enableNavigator?: boolean;
-  navigatorOptions?: {
+  navigatorOptions?: NavigatorOptions & {
     width?: number;
     /** Called with the final CSS width after a user resize. Pass it back as width to restore it. */
     onResize?: (width: number) => void;
@@ -132,6 +149,34 @@ const filterProperties = [
   'blur',
 ] as const;
 
+function setHomeCoverPosition(
+  runtime: Runtime,
+  viewportWidth: number,
+  viewportHeight: number,
+  homeCover: true | 'start' | 'end'
+) {
+  const worldWidth = runtime.world.width;
+  const worldHeight = runtime.world.height;
+  if (!(worldWidth > 0 && worldHeight > 0 && viewportWidth > 0 && viewportHeight > 0)) return;
+  const worldRatio = worldWidth / worldHeight;
+  let viewportRatio = viewportWidth / viewportHeight;
+
+  runtime.manualHomePosition = true;
+  if (worldRatio > viewportRatio) {
+    viewportRatio = viewportHeight / viewportWidth;
+    let x = (worldWidth - worldHeight / viewportRatio) / 2;
+    if (homeCover === 'start') x = 0;
+    if (homeCover === 'end') x = worldWidth - worldHeight / viewportRatio;
+    runtime.setHomePosition({ x, y: 0, width: worldHeight / viewportRatio, height: worldHeight });
+    return;
+  }
+
+  let y = (worldHeight - worldWidth / viewportRatio) / 2;
+  if (homeCover === 'start') y = 0;
+  if (homeCover === 'end') y = worldHeight - worldWidth / viewportRatio;
+  runtime.setHomePosition({ x: 0, y, width: worldWidth, height: worldWidth / viewportRatio });
+}
+
 export const Atlas: React.FC<
   AtlasProps & {
     width: number;
@@ -139,7 +184,10 @@ export const Atlas: React.FC<
   }
 > = memo(function Atlas(props) {
   let {
+    camera, initialView, keyboard, motion,
     htmlChildren,
+    renderer,
+    onRendererChange,
     renderPreset: _renderPreset,
     onCreated,
     mode: _mode = 'explore',
@@ -160,11 +208,12 @@ export const Atlas: React.FC<
     // eslint-disable-next-line
     unstable_noReconciler = false,
     hideInlineStyle = false,
+    interactionMode: _interactionMode,
     controllerConfig,
-    interactionMode = 'popmotion',
     children,
     overlayStyle,
     containerStyle,
+    navigator,
     enableNavigator,
     className,
     containerProps = {},
@@ -173,7 +222,11 @@ export const Atlas: React.FC<
     homeCover,
     background,
     navigatorOptions,
-    runtimeOptions,
+    runtimeOptions: baseRuntimeOptions,
+    maxOverZoom,
+    frameMode,
+    homePadding,
+    dpi,
     debug,
     filters,
     homePaddingPx,
@@ -182,11 +235,29 @@ export const Atlas: React.FC<
     ...restProps
   } = props;
 
+  const legacyPreset = Array.isArray(_renderPreset) ? _renderPreset[0] : _renderPreset;
+  const requestedRenderer = renderer ?? (legacyPreset === 'static-preset' ? 'dom' : unstable_webglRenderer ? 'webgl' : 'canvas');
+  unstable_webglRenderer = requestedRenderer === 'webgl' || requestedRenderer === 'auto';
+  if (navigator !== undefined) {
+    enableNavigator = !!navigator;
+    if (typeof navigator === 'object') navigatorOptions = { ...navigatorOptions, ...navigator };
+  }
+  homePaddingPx = homePadding ?? homePaddingPx;
+  const runtimeOptions = useMemo(() => ({
+    ...baseRuntimeOptions,
+    ...(motion !== undefined && {motion}),
+    ...(maxOverZoom !== undefined && { maxOverZoom }),
+    ...(frameMode !== undefined && { frameMode }),
+  }), [baseRuntimeOptions, maxOverZoom, frameMode, motion]);
+
   useDiffProps(props, 'Atlas.tsx', props.debug);
 
   const [mode, setMode] = useState(_mode);
   const [activeWebGL, setActiveWebGL] = useState(unstable_webglRenderer);
   const fallbackLockedRef = useRef(false);
+  const webgl = unstable_webglRenderer && (activeWebGL || !fallbackLockedRef.current);
+  const previousOrientation = useRef<{ rotation:number; flip:boolean; width:number; height:number }>();
+  const restoreOnLayout = useRef<{ runtime: Runtime; viewport: Projection; width:number; height:number }>();
   const pendingRestoreViewportRef = useRef<Projection | null>(null);
   const currentRuntimeRef = useRef<Runtime | null>(null);
   const readyResetBaselineRef = useRef<string | number | undefined>(undefined);
@@ -215,13 +286,13 @@ export const Atlas: React.FC<
       resizable: navigatorOptions?.resizable ?? true,
       idleFade: navigatorOptions?.idleFade ?? true,
       hideAtHomeWhenIdle: navigatorOptions?.hideAtHomeWhenIdle ?? true,
-      hideUnlessZoomed: navigatorOptions?.hideUnlessZoomed ?? false,
+      hideUnlessZoomed: navigatorOptions?.hideAtHome ?? navigatorOptions?.hideUnlessZoomed ?? false,
       idleMs: navigatorOptions?.idleMs ?? 800,
     }),
     [
       navigatorOptions?.idleFade,
       navigatorOptions?.hideAtHomeWhenIdle,
-      navigatorOptions?.hideUnlessZoomed,
+      navigatorOptions?.hideAtHome, navigatorOptions?.hideUnlessZoomed,
       navigatorOptions?.idleMs,
       navigatorOptions?.width,
       navigatorOptions?.showAnnotations,
@@ -240,6 +311,22 @@ export const Atlas: React.FC<
       hasExplicitPresetOptions = true;
     } else if (typeof _renderPreset === 'string') {
       presetName = _renderPreset;
+    }
+
+    if (renderer) {
+      // The lightweight canvas entry only registers the Canvas preset.
+      presetName = renderer === 'dom' && presetRegistry['static-preset'] ? 'static-preset' : 'default-preset';
+      // Legacy static embeds must leave scrolling to the surrounding page.
+      if (presetName === 'static-preset') {
+        presetOptions.interactive ??= true;
+        hasExplicitPresetOptions = true;
+      }
+      delete presetOptions.unstable_webglRenderer;
+    }
+
+    if (dpi !== undefined) {
+      presetOptions.dpi = dpi;
+      hasExplicitPresetOptions = true;
     }
 
     if (debug) {
@@ -265,8 +352,8 @@ export const Atlas: React.FC<
       return [presetName, presetOptions as any] as Presets;
     }
 
-    return _renderPreset || 'default-preset';
-  }, [_renderPreset, debug, navigatorStyleViewportStroke]);
+    return renderer ? presetName : _renderPreset || 'default-preset';
+  }, [_renderPreset, renderer, debug, dpi, navigatorStyleViewportStroke]);
 
   // This is an HTML element that sits above the Canvas element that is passed to the controller.
   // Additional non-canvas drawn elements can be placed here and positioned. CSS is applied to this
@@ -283,12 +370,17 @@ export const Atlas: React.FC<
 
   const handleWebGLFallback = useCallback(
     (event: AtlasWebGLFallbackEvent) => {
+      // defaultPreset creates Canvas on the same surface if no WebGL context could be opened.
+      if (event.reason === 'webgl-context-unavailable') {
+        onWebGLFallback?.(event);
+        return;
+      }
       if (fallbackLockedRef.current) {
         return;
       }
 
       fallbackLockedRef.current = true;
-      if (currentRuntimeRef.current) {
+      if (currentRuntimeRef.current && !pendingRestoreViewportRef.current) {
         // compatibility: pendingRestoreViewportRef.current = currentRuntimeRef.current.getViewport();
         pendingRestoreViewportRef.current = currentRuntimeRef.current.getViewport();
       }
@@ -303,6 +395,30 @@ export const Atlas: React.FC<
   const handleCreated = useCallback(
     (ctx: Preset) => {
       if (pendingRestoreViewportRef.current) {
+
+        if (previousOrientation.current) {
+          // Reconciliation may commit after onCreated, when the initial world size would reset the camera.
+          const { width, height } = previousOrientation.current;
+          const rt = ctx.runtime;
+          const viewport = pendingRestoreViewportRef.current;
+          const restore = { runtime: rt, viewport, width, height };
+          restoreOnLayout.current = restore;
+          // Matching the preset's placeholder dimensions produces no layout event.
+          // Expire the snapshot once content paints or the viewer moves while loading.
+          const release = rt.registerHook('useAfterFrame', () => {
+            const view = rt.getViewport();
+            if (restoreOnLayout.current === restore) {
+              const unmoved = view.x === viewport.x && view.y === viewport.y &&
+                view.width === viewport.width && view.height === viewport.height;
+              if (unmoved && !rt.world.getObjects().some(Boolean)) return;
+              restoreOnLayout.current = undefined;
+            }
+            release();
+          });
+          ctx.runtime.viewRotation = previousOrientation.current.rotation;
+          ctx.runtime.viewFlip = previousOrientation.current.flip;
+          previousOrientation.current = undefined;
+        }
         ctx.runtime.setViewport(pendingRestoreViewportRef.current);
         ctx.runtime.updateNextFrame();
         pendingRestoreViewportRef.current = null;
@@ -320,8 +436,18 @@ export const Atlas: React.FC<
     height: restProps.height,
     forceRefresh,
     controllerConfig,
-    interactionMode,
-    unstable_webglRenderer: activeWebGL,
+    unstable_webglRenderer: webgl,
+    onBeforeUnmount({ runtime }) {
+      // StrictMode can discard a preset before publication. Only save a live camera.
+      if (runtime !== currentRuntimeRef.current || previousOrientation.current) return;
+      pendingRestoreViewportRef.current = { ...runtime.getViewport() };
+      previousOrientation.current = {
+        rotation: runtime.viewRotation,
+        flip: runtime.viewFlip,
+        width: runtime.world.width,
+        height: runtime.world.height,
+      };
+    },
     onWebGLFallback: handleWebGLFallback,
     onImageError,
     webglFallbackOnImageLoadError,
@@ -331,6 +457,51 @@ export const Atlas: React.FC<
     loadWhenVisible,
     runtimeOptions,
   });
+
+  const rendererListener = useRef(onRendererChange);
+  rendererListener.current = onRendererChange;
+  const reportRenderer = !!onRendererChange;
+  useEffect(() => {
+    if (!preset || preset.runtime.isDisposed || !reportRenderer) return;
+    return observeRenderer(preset.runtime, requestedRenderer, status => rendererListener.current?.(status));
+  }, [preset, requestedRenderer, reportRenderer]);
+
+  useIsomorphicLayoutEffect(() => camera && preset ? connectCamera(camera,preset.runtime) : undefined, [camera,preset]);
+
+  useEffect(()=>{
+    const node=preset?.canvas ?? refs.container.current;
+    if (node && preset) return bindKeyboard(node, preset.runtime, keyboard ?? !!preset.controller);
+  },[preset, keyboard, refs]);
+  // Keep the initializer stable across renders with new padding/position object identities.
+  // Remounting the non-reconciler canvas would reset a user-controlled camera.
+  const initialFrame = useRef({homeCover, homePaddingPx, homePosition, initialView});
+  initialFrame.current = {homeCover, homePaddingPx, homePosition, initialView};
+  const initializeViewport = useCallback(
+    (ctx: Preset) => {
+      const {homeCover, homePaddingPx, homePosition, initialView} = initialFrame.current;
+      const runtime = ctx.runtime;
+      runtime.setHomePaddingPx(homePaddingPx);
+      if (homeCover) {
+        setHomeCoverPosition(runtime, viewport.current.width, viewport.current.height, homeCover);
+      } else {
+        runtime.manualHomePosition = !!homePosition;
+        runtime.setHomePosition(homePosition);
+      }
+      runtime.goHome();
+      // Presets start with placeholder dimensions. Wait for asynchronous
+      // content and the layout's home reset before applying the opening view.
+      if (initialView && !unstable_noReconciler && !runtime.world.getObjects().some(Boolean)) {
+        const remove = runtime.registerHook('useBeforeFrame', () => {
+          if (!runtime.world.getObjects().some(Boolean) || runtime.world.needsRecalculate) return;
+          remove();
+          applyInitialView(runtime, initialView);
+        }, { continuous: false });
+      } else {
+        applyInitialView(runtime, initialView);
+      }
+    },
+    [viewport, unstable_noReconciler]
+  );
 
   useEffect(() => {
     if (!preset) {
@@ -360,6 +531,7 @@ export const Atlas: React.FC<
 
   useEffect(() => {
     if (!unstable_webglRenderer) {
+      fallbackLockedRef.current = false;
       setActiveWebGL(false);
       return;
     }
@@ -403,29 +575,15 @@ export const Atlas: React.FC<
     if (!preset) {
       return;
     }
-    if (typeof readyResetKey === 'undefined') {
-      readyResetBaselineRef.current = undefined;
-      return;
-    }
-
-    if (typeof readyResetBaselineRef.current === 'undefined') {
-      readyResetBaselineRef.current = readyResetKey;
-      return;
-    }
-
-    if (readyResetBaselineRef.current !== readyResetKey) {
-      readyResetBaselineRef.current = readyResetKey;
+    // A resource change already resets readiness. Coalesce both keys in the same commit.
+    const resourceChanged = preset.runtime.setResourceTransitionKey(resourceTransitionKey);
+    const previous = readyResetBaselineRef.current;
+    readyResetBaselineRef.current = readyResetKey;
+    if (resourceChanged || (previous !== undefined && readyResetKey !== undefined && previous !== readyResetKey)) {
       lastReadyNotifiedCycleRef.current = undefined;
-      // compatibility: preset.runtime.resetReadyState('ready-reset-key-change');
-      preset.runtime.resetReadyState('ready-reset-key-change');
+      if (!resourceChanged) preset.runtime.resetReadyState('ready-reset-key-change');
     }
-  }, [preset, readyResetKey]);
-
-  useEffect(() => {
-    if (preset) {
-      preset.runtime.setResourceTransitionKey(resourceTransitionKey);
-    }
-  }, [preset, resourceTransitionKey]);
+  }, [preset, readyResetKey, resourceTransitionKey]);
 
   // This changes the mutable state object with the position (top/left/width/height) of the
   // canvas element on the page. This is used in the editing tools such as BoxDraw for comparing
@@ -459,12 +617,11 @@ export const Atlas: React.FC<
     if (preset) {
       // Home cover handled separately.
       if (!homeCover) {
-        // PDF scroll mode owns viewport positioning and must not be overridden by world goHome.
-        preset.runtime.manualHomePosition = interactionMode === 'pdf-scroll-zone' || !!homePosition;
+        preset.runtime.manualHomePosition = !!homePosition;
         preset.runtime.setHomePosition(homePosition);
       }
     }
-  }, [preset, homeCover, homePosition, interactionMode]);
+  }, [preset, homeCover, homePosition]);
 
   // Home padding: apply to runtime when preset or prop changes.
   useEffect(() => {
@@ -523,55 +680,7 @@ export const Atlas: React.FC<
       }
 
       if (homeCover) {
-        const w = preset.runtime.world.width;
-        const h = preset.runtime.world.height;
-        const ratio = w / h;
-
-        const viewportWidth = viewport.current.width;
-        const viewportHeight = viewport.current.height;
-        let viewportRatio = viewportWidth / viewportHeight;
-
-        if (ratio > viewportRatio) {
-          viewportRatio = viewportHeight / viewportWidth;
-          // Viewport too tall.
-          preset.runtime.manualHomePosition = true;
-          let x = (w - h / viewportRatio) / 2;
-          if (homeCover === 'start') {
-            x = 0;
-          }
-          if (homeCover === 'end') {
-            x = w - h / viewportRatio;
-          }
-
-          const newHomePosition = {
-            x,
-            y: 0,
-            width: h / viewportRatio,
-            height: h,
-          };
-
-          preset.runtime.setHomePosition(newHomePosition);
-        } else {
-          let y = (h - w / viewportRatio) / 2;
-          if (homeCover === 'start') {
-            y = 0;
-          }
-          if (homeCover === 'end') {
-            y = h - w / viewportRatio;
-          }
-
-          // Viewport too wide. Need to make the home position cover the entire width.
-          preset.runtime.manualHomePosition = true;
-
-          const newHomePosition = {
-            x: 0,
-            y,
-            width: w,
-            height: w / viewportRatio,
-          };
-
-          preset.runtime.setHomePosition(newHomePosition);
-        }
+        setHomeCoverPosition(preset.runtime, viewport.current.width, viewport.current.height, homeCover);
       }
     }
   }
@@ -580,7 +689,7 @@ export const Atlas: React.FC<
   // @todo move to canvas.
   useIsomorphicLayoutEffect(() => {
     recalculateHomeCover();
-  }, [preset, props.runtimeOptions?.maxOverZoom, bounds.height, bounds.width, homeCover]);
+  }, [preset, runtimeOptions.maxOverZoom, bounds.height, bounds.width, homeCover]);
 
   const getNavigatorRenderer = () => {
     if (!preset) {
@@ -624,7 +733,7 @@ export const Atlas: React.FC<
     const canvasHeight = restProps.height;
     const didDimensionChange = previousWidth !== canvasWidth || previousHeight !== canvasHeight;
     if (!didDimensionChange && !viewport.current.didUpdate) {
-      if (homeCover && homeOnResize && interactionMode !== 'pdf-scroll-zone') rt.goHome();
+      if (homeCover && homeOnResize) rt.goHome();
       return;
     }
 
@@ -661,12 +770,12 @@ export const Atlas: React.FC<
     preset.em?.updateBounds();
     if (didDimensionChange) {
       rt.resize(previousWidth, canvasWidth, previousHeight, canvasHeight);
-      if (homeOnResize && interactionMode !== 'pdf-scroll-zone') rt.goHome();
+      if (homeOnResize) rt.goHome();
     }
     recalculateNavigatorDimensions();
     viewport.current.didUpdate = false;
     rt.updateNextFrame();
-  }, [preset, restProps.width, restProps.height, getRendererDpi, homeOnResize, homeCover, interactionMode]);
+  }, [preset, restProps.width, restProps.height, getRendererDpi, homeOnResize, homeCover]);
 
   const getNavigatorRegion = useCallback(
     (runtime: Runtime) => runtime.getHomeTarget({ cover: !!homeCover }),
@@ -729,7 +838,7 @@ export const Atlas: React.FC<
         }
         if (type === 'recalculate-world-size' || type === 'zone-changed') {
           recalculateHomeCover();
-          if (homeCover && homeOnResize && interactionMode !== 'pdf-scroll-zone') rt.goHome();
+          if (homeCover && homeOnResize) rt.goHome();
           recalculateNavigatorDimensions();
         }
       });
@@ -738,7 +847,7 @@ export const Atlas: React.FC<
         unsubscribeLayout();
       };
     }
-  }, [preset, restProps.width, restProps.height, resolvedNavigatorOptions.width, navigatorUserWidth, getNavigatorRegion, getRendererDpi, bounds.width, bounds.height, homeCover, homeOnResize, interactionMode]);
+  }, [preset, restProps.width, restProps.height, resolvedNavigatorOptions.width, navigatorUserWidth, getNavigatorRegion, getRendererDpi, bounds.width, bounds.height, homeCover, homeOnResize]);
 
   useIsomorphicLayoutEffect(() => {
     getNavigatorRenderer()?.setShowAnnotations?.(resolvedNavigatorOptions.showAnnotations);
@@ -776,9 +885,7 @@ export const Atlas: React.FC<
           return;
         }
 
-        if (interactionMode !== 'pdf-scroll-zone') {
-          preset.runtime.goHome();
-        }
+        initializeViewport(preset);
 
         const result = handleCreated && handleCreated(preset);
         return void (result && result.then ? result.then(activate) : activate());
@@ -787,24 +894,27 @@ export const Atlas: React.FC<
       return props.children;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [preset, handleCreated, interactionMode]
+    [preset, handleCreated, initializeViewport]
   );
 
   useEffect(() => {
     if (preset) {
       const rt = preset.runtime;
-      if (resetWorldOnChange) {
-        return rt.world.addLayoutSubscriber((type) => {
-          if (type === 'recalculate-world-size' && interactionMode !== 'pdf-scroll-zone') {
-            rt.goHome();
-          }
-        });
-      }
+      return rt.world.addLayoutSubscriber((type) => {
+        if (type !== 'recalculate-world-size') return;
+        const restore = restoreOnLayout.current;
+        const firstLayout = restore?.runtime === rt && rt.world.width > 0 && rt.world.height > 0;
+        if (firstLayout) restoreOnLayout.current = undefined;
+        if (firstLayout && rt.world.width === restore.width && rt.world.height === restore.height) {
+          rt.setViewport(restore.viewport);
+          rt.updateControllerPosition();
+          rt.updateNextFrame();
+        } else if (resetWorldOnChange) {
+          rt.goHome();
+        }
+      });
     }
-    return () => {
-      // no-op
-    };
-  }, [preset, resetWorldOnChange, interactionMode]);
+  }, [preset, resetWorldOnChange]);
 
   useEffect(() => {
     const root = outerContainerRef.current;
@@ -1098,6 +1208,12 @@ export const Atlas: React.FC<
   const navigatorContainerStyle = useMemo(
     () =>
       ({
+        ...(navigatorOptions?.position && {
+          '--atlas-navigator-left': navigatorOptions.position.endsWith('left')?'10px':'auto',
+          '--atlas-navigator-right': navigatorOptions.position.endsWith('right')?'10px':'auto',
+          '--atlas-navigator-top': navigatorOptions.position.startsWith('top')?'10px':'auto',
+          '--atlas-navigator-bottom':navigatorOptions.position.startsWith('bottom')?'10px':'auto',
+        }),
         ...(navigatorOptions?.fadeDurationMs !== undefined && {
           '--atlas-navigator-fade-duration': `${navigatorOptions.fadeDurationMs}ms`,
         }),
@@ -1108,7 +1224,7 @@ export const Atlas: React.FC<
           '--atlas-navigator-opacity-idle': `${navigatorOptions.opacityIdle}`,
         }),
       } as React.CSSProperties),
-    [navigatorOptions?.fadeDurationMs, navigatorOptions?.opacityActive, navigatorOptions?.opacityIdle]
+    [navigatorOptions?.position,navigatorOptions?.fadeDurationMs, navigatorOptions?.opacityActive, navigatorOptions?.opacityIdle]
   );
 
   const startNavigatorResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1154,7 +1270,6 @@ export const Atlas: React.FC<
       ref={ref}
       className={[
         'atlas',
-        `atlas-interaction-${interactionMode}`,
         hideInlineStyle ? '' : `atlas-width-${widthClassName}`,
         containerClassName,
         className,
@@ -1170,13 +1285,12 @@ export const Atlas: React.FC<
       }}
     >
       {presetName === 'static-preset' ? (
-        <Container className="atlas-static-container" ref={refs.container as any} tabIndex={0} {...containerProps} />
+        <Container className="atlas-static-container" ref={refs.container as any} tabIndex={(keyboard ?? !!preset?.controller) ? 0 : undefined} {...containerProps} />
       ) : (
         <>
           <canvas
-            key={activeWebGL ? 'webgl-canvas' : 'canvas-canvas'}
+            key={webgl ? 'webgl-canvas' : 'canvas-canvas'}
             className="atlas-canvas"
-            /*@ts-expect-error*/
             part="atlas-canvas"
             tabIndex={0}
             {...canvasProps}
@@ -1184,7 +1298,7 @@ export const Atlas: React.FC<
             ref={refs.canvas as any}
             data-background={background}
           />
-          {activeWebGL ? (
+          {webgl ? (
             <canvas
               key="parity-canvas"
               className="atlas-parity-canvas"
@@ -1213,19 +1327,20 @@ export const Atlas: React.FC<
               </ModeContext.Provider>
             </BoundsContext.Provider>
           </Canvas>
-        ) : (
-          <AtlasWithReconciler
-            bounds={bounds}
-            preset={preset}
-            mode={mode}
-            interactionMode={interactionMode}
-            setIsReady={setIsReady}
-            onCreated={handleCreated}
-          >
-            {children}
-          </AtlasWithReconciler>
-        )}
+        ) : null}
       </Container>
+      {!unstable_noReconciler && (
+        <AtlasWithReconciler
+          bounds={bounds}
+          preset={preset}
+          mode={mode}
+          setIsReady={setIsReady}
+          onCreated={handleCreated}
+          initializeViewport={initializeViewport}
+        >
+          {children}
+        </AtlasWithReconciler>
+      )}
       {enableNavigator ? (
         <Container
           className={[
@@ -1242,8 +1357,7 @@ export const Atlas: React.FC<
         >
           <canvas
             className="atlas-navigator-canvas"
-            /*@ts-expect-error*/
-            part="atlas-navigator-canvas"
+            {...{ part: "atlas-navigator-canvas" }}
             ref={refs.navigator as any}
             aria-label="Navigator preview"
           />
@@ -1277,8 +1391,6 @@ export const Atlas: React.FC<
         .atlas { position: relative; display: flex; background: ${background}; z-index: var(--atlas-z-index, 10); -webkit-touch-callout: none; -webkit-user-select: none; -moz-user-select: none; -ms-user-select: none; user-select: none; }
         .atlas-width-${widthClassName} { width: ${restProps.width}px; height: ${restProps.height}px; }
         .atlas-canvas { flex: 1 1 0px; }
-        .atlas-interaction-pdf-scroll-zone .atlas-canvas,
-        .atlas-interaction-pdf-scroll-zone .atlas-static-container { touch-action: none; }
         .atlas-parity-canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
         .atlas-canvas:focus, .atlas-static-container:focus { outline: none }
         .atlas-canvas:focus-visible, .atlas-canvas-container:focus-visible { outline: var(--atlas-focus, 2px solid darkorange) }

@@ -3,7 +3,6 @@ import {
   compose,
   DnaFactory,
   dna,
-  dnaLength,
   hidePointsOutsideRegion,
   mutate,
   type Strand,
@@ -42,6 +41,7 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   filteredPointsBuffer: Strand;
   selectedZone?: number;
   triggerQueue: Array<[string, any]> = [];
+  private wakeupSubscribers = new Set<() => void>();
   activatedEvents: string[] = [];
   _updatedList: any[] = [];
   translationBuffer = dna(9);
@@ -74,6 +74,10 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   // These should be the same size.
   private objects: Array<WorldObject | null> = [];
   subscriptions: Array<(type: string, changes?: unknown) => void> = [];
+  private objectSlots = new Map<WorldObject, number>();
+  private freeSlots: number[] = [];
+  private batchDepth = 0;
+  private batchNeedsRepaint = false;
 
   constructor(width = 0, height = 0, worldObjectCount = 100, viewingDirection: ViewingDirection = 'left-to-right') {
     super();
@@ -105,14 +109,14 @@ export class World extends BaseObject<WorldProps, WorldObject> {
     }
   }
 
-  propagateTouchEvent(eventName: string, e: TouchEvent, touchTargets: Array<{ x: number; y: number }>, comparison?: ComparisonController) {
+  propagateTouchEvent(eventName: string, e: TouchEvent, touchTargets: Array<{ x: number; y: number }>, comparison?: ComparisonController, scaleFactor = 1) {
     // if (this.activatedEvents.indexOf(eventName) === -1) return [];
 
     const targets = [];
     for (const touch of touchTargets) {
       if (Number.isFinite(touch.x) && Number.isFinite(touch.y)) {
         const point = DnaFactory.singleBox(1, 1, touch.x, touch.y);
-        targets.push(this.getObjectsAt(point, true, false, comparison).reverse());
+        targets.push(this.getObjectsAt(point, true, false, comparison, scaleFactor).reverse());
       }
     }
 
@@ -136,12 +140,12 @@ export class World extends BaseObject<WorldProps, WorldObject> {
     e: any,
     x: number,
     y: number,
-    opts: { bubbles?: boolean; cancelable?: boolean; comparison?: ComparisonController } = {}
+    opts: { bubbles?: boolean; cancelable?: boolean; comparison?: ComparisonController; scaleFactor?: number } = {}
   ) {
     // @todo re-add activated events, but smarter.
     // if (this.activatedEvents.indexOf(eventName) === -1) return [];
     const point = DnaFactory.singleBox(1, 1, x, y);
-    const worldObjects = this.getObjectsAt(point, true, false, opts.comparison).reverse();
+    const worldObjects = this.getObjectsAt(point, true, false, opts.comparison, opts.scaleFactor).reverse();
 
     // Here there is more we can handle.
     // - When a move move event is detected:
@@ -216,25 +220,37 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   }
 
   appendChild(item: WorldObject) {
-    const idx = this.appendWorldObject(item);
-    this.renderOrder.push(idx / 5);
+    const existing = this.objectSlots.get(item);
+    if (existing === undefined) {
+      this.renderOrder.push(this.appendWorldObject(item) / 5);
+      return;
+    }
+    const orderIndex = this.renderOrder.indexOf(existing);
+    if (orderIndex !== -1) this.renderOrder.splice(orderIndex, 1);
+    this.renderOrder.push(existing);
+    this.triggerRepaint();
   }
 
   removeChild(item: WorldObject) {
-    const index = this.objects.indexOf(item);
+    // v3 allowed a descriptor with a matching id. Reparenting remains identity-only.
+    const child = this.objectSlots.has(item)
+      ? item
+      : item.id && this.objects.find((obj) => obj?.id === item.id);
+    if (child) this.detachWorldObject(child, true);
+  }
 
-    if (index === -1) {
-      for (const obj of this.objects) {
-        if (obj && obj.id === item.id) {
-          this.removeChild(obj);
-          return;
-        }
-      }
-      return;
-    }
+  /** Detach without disposing when reparenting between scene nodes. */
+  detachWorldObject(item: WorldObject, dispose = false) {
+    const index = this.objectSlots.get(item);
+    if (index === undefined) return;
 
-    item.dispose();
+    // A removed object must no longer alias a slot that can be reused.
+    item.points = dna(item.points);
+    if (dispose) item.dispose();
+    item.__world = undefined;
+    this.objectSlots.delete(item);
     this.objects[index] = null;
+    this.freeSlots.push(index);
     this.renderOrder = this.renderOrder.filter((t) => t !== index);
     this.points[index * 5] = 0;
     for (const zone of this.zones) {
@@ -249,13 +265,16 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   }
 
   insertBefore(item: WorldObject, before: WorldObject) {
-    const beforeIndex = this.objects.indexOf(before);
-    if (beforeIndex === -1) {
-      return;
-    }
-
-    const idx = this.appendWorldObject(item);
-    this.renderOrder.splice(beforeIndex - 1, 0, idx / 5);
+    const anchor = this.objectSlots.get(before);
+    if (anchor === undefined || item === before) return;
+    const existing = this.objectSlots.get(item);
+    const slot = existing === undefined ? this.appendWorldObject(item) / 5 : existing;
+    const oldOrder = this.renderOrder.indexOf(slot);
+    if (oldOrder !== -1) this.renderOrder.splice(oldOrder, 1);
+    const anchorOrder = this.renderOrder.indexOf(anchor);
+    if (anchorOrder === -1) return;
+    this.renderOrder.splice(anchorOrder, 0, slot);
+    this.triggerRepaint();
   }
 
   hideInstance() {
@@ -344,35 +363,44 @@ export class World extends BaseObject<WorldProps, WorldObject> {
     return typeof this.selectedZone !== 'undefined';
   }
 
-  private checkResizeInternalBuffer() {
-    if (dnaLength(this.points) === this.objects.length) {
-      // resize, doubles each time, @todo change.
-      const points = this.points;
-      const newPoints = dna(this.points.length * 2);
-      newPoints.set(points, 0);
-      this.points = newPoints;
+  private checkResizeInternalBuffer(requiredSlots: number) {
+    if (this.points.length >= requiredSlots * 5) return;
+    const points = dna(Math.max(requiredSlots * 5, this.points.length * 2, 5));
+    points.set(this.points);
+    this.points = points;
+    for (let i = 0; i < this.objects.length; i++) {
+      const object = this.objects[i];
+      if (object) object.points = points.subarray(i * 5, i * 5 + 5);
     }
+    this.filteredPointsBuffer = dna(points.length);
   }
 
   appendWorldObject(object: WorldObject) {
-    this.checkResizeInternalBuffer();
-
-    const index = this.objects.length * 5;
+    const existing = this.objectSlots.get(object);
+    if (existing !== undefined) return existing * 5;
+    object.__world?.detachWorldObject(object);
+    const owner = object.__owner.value;
+    if (owner) {
+      if (owner.isContainer) {
+        owner.removeChild(object as any);
+      } else {
+        const oldIndex = owner.layers.indexOf(object as any);
+        if (oldIndex !== -1) owner.layers.splice(oldIndex, 1);
+        owner.invalidateLayerSelection();
+        object.__owner.value = undefined;
+      }
+    }
+    const slot = this.freeSlots.pop() ?? this.objects.length;
+    this.checkResizeInternalBuffer(slot + 1);
     const pointValues = object.points;
-    object.points = this.points.subarray(this.objects.length * 5, this.objects.length * 5 + 5);
-    object.points[0] = pointValues[0];
-    object.points[1] = pointValues[1];
-    object.points[2] = pointValues[2];
-    object.points[3] = pointValues[3];
-    object.points[4] = pointValues[4];
-
-    this.objects.push(object);
-    this.filteredPointsBuffer = dna(this.objects.length * 5);
+    object.points = this.points.subarray(slot * 5, slot * 5 + 5);
+    object.points.set(pointValues);
+    this.objects[slot] = object;
+    object.__world = this;
+    this.objectSlots.set(object, slot);
     this.needsRecalculate = true;
-
     this.triggerRepaint();
-
-    return index;
+    return slot * 5;
   }
 
   recalculateWorldSize() {
@@ -432,23 +460,11 @@ export class World extends BaseObject<WorldProps, WorldObject> {
 
     const scaleFactor = width / object.width;
 
-    this.checkResizeInternalBuffer();
-
-    // @todo integrity to ensure these remain.
-    this.points.set(DnaFactory.singleBox(object.width, object.height, 0, 0), this.objects.length * 5);
-
     const worldObject = new WorldObject(object);
-
-    worldObject.points = this.points.subarray(this.objects.length * 5, this.objects.length * 5 + 5);
-    // worldObject.atScale(scaleFactor);
-    // worldObject.translate(x, y);
-    this.objects.push(worldObject);
-    this.scaleWorldObject(this.objects.length - 1, scaleFactor);
-    this.translateWorldObject(this.objects.length - 1, x, y);
-    this.filteredPointsBuffer = dna(this.points.length * 2);
-
-    this.triggerRepaint();
-    this.needsRecalculate = true;
+    const index = this.appendWorldObject(worldObject) / 5;
+    this.renderOrder.push(index);
+    this.scaleWorldObject(index, scaleFactor);
+    this.translateWorldObject(index, x, y);
 
     return worldObject;
   }
@@ -501,10 +517,16 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   }
 
   addLayoutSubscriber(subscription: (type: string, data: unknown) => void) {
-    this.subscriptions.push(subscription);
+    let active = true;
+    // A duplicate registration needs its own identity to preserve dispatch order.
+    const listener = this.subscriptions.includes(subscription) ? subscription.bind(null) : subscription;
+    this.subscriptions.push(listener);
 
     return () => {
-      this.subscriptions.splice(this.subscriptions.indexOf(subscription), 1);
+      if (!active) return;
+      active = false;
+      const index = this.subscriptions.indexOf(listener);
+      if (index !== -1) this.subscriptions.splice(index, 1);
     };
   }
 
@@ -558,7 +580,7 @@ export class World extends BaseObject<WorldProps, WorldObject> {
     return 1 - progress * (1 - dimmedOpacity);
   }
 
-  getObjectsAt(target: Strand, all = false, includeZoneFade = false, comparison?: ComparisonController): Array<[WorldObject, Paintable[]]> {
+  getObjectsAt(target: Strand, all = false, includeZoneFade = false, comparison?: ComparisonController, scaleFactor = 1): Array<[WorldObject, Paintable[]]> {
     const zone = this.getActiveZone();
     const includeOutsideObjects = zone && includeZoneFade ? this.getZoneOutsideVisibility(zone) > 0 : false;
     const filteredPoints = hidePointsOutsideRegion(this.points, target, this.filteredPointsBuffer);
@@ -577,12 +599,13 @@ export class World extends BaseObject<WorldProps, WorldObject> {
           continue;
         }
         if (all && comparison && !comparison.accepts(object, this, target[1], target[2])) continue;
+        if (all && object.containsPoint && !object.containsPoint(target[1], target[2])) continue;
         if (object.type !== 'world-object') {
           objects.push([object, [object]] as any);
           continue;
         }
         if (all) {
-          objects.push([object, object.getObjectsAt(target, all).filter(paint => !comparison || comparison.accepts(paint.__owner.value || object, this, target[1], target[2]))]);
+          objects.push([object, object.getObjectsAt(target, all, scaleFactor).filter(paint => !comparison || comparison.accepts(paint.__owner.value || object, this, target[1], target[2]))]);
         } else {
           objects.push([object, this.emptyPaintables]);
         }
@@ -612,7 +635,7 @@ export class World extends BaseObject<WorldProps, WorldObject> {
         }
         if (options?.comparison) {
           const { controller, width, height } = options.comparison;
-          layers.push(...paints.map(paint => [paint[0], paint[1], paint[2], controller.layerContext(paint[0].__owner.value || worldObject, this, width, height)] as Paint));
+          layers.push(...paints.map(paint => [paint[0], paint[1], paint[2], { ...paint[3], ...controller.layerContext(paint[0].__owner.value || worldObject, this, width, height) }] as Paint));
         } else layers.push(...paints);
       }
     }
@@ -634,14 +657,17 @@ export class World extends BaseObject<WorldProps, WorldObject> {
         if (typeof this.triggerQueue[x][1] === 'undefined') {
           this._alreadyFlushed.push(this.triggerQueue[x][0]);
         }
-        const len = this.subscriptions.length;
-        for (let i = 0; i < len; i++) {
-          // eslint-disable-next-line prefer-spread
-          (this.subscriptions[i] as any).apply(null, this.triggerQueue[x]);
-        }
+        // A listener can unsubscribe itself or register another listener during delivery.
+        const [type, data] = this.triggerQueue[x];
+        for (const listener of this.subscriptions.slice()) listener(type, data);
       }
       this.triggerQueue = [];
     }
+  }
+
+  addWakeupSubscriber(callback: () => void) {
+    this.wakeupSubscribers.add(callback);
+    return () => { this.wakeupSubscribers.delete(callback); };
   }
 
   trigger<T>(type: string, data?: T) {
@@ -652,13 +678,32 @@ export class World extends BaseObject<WorldProps, WorldObject> {
       data,
     });
     this.triggerQueue.push([type, data]);
+    for (const callback of this.wakeupSubscribers) callback();
   }
 
   triggerEventActivation() {
     this.trigger('event-activation');
   }
 
+  /** Coalesce repaint notifications while applying a synchronous group of scene edits. */
+  batch<T>(callback: () => T): T {
+    this.batchDepth++;
+    try {
+      return callback();
+    } finally {
+      this.batchDepth--;
+      if (!this.batchDepth && this.batchNeedsRepaint) {
+        this.batchNeedsRepaint = false;
+        this.trigger('repaint');
+      }
+    }
+  }
+
   triggerRepaint() {
+    if (this.batchDepth) {
+      this.batchNeedsRepaint = true;
+      return;
+    }
     this.trigger('repaint');
   }
 

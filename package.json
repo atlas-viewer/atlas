@@ -1,6 +1,6 @@
 {
   "name": "@atlas-viewer/atlas",
-  "version": "3.4.0",
+  "version": "4.0.0-canary.0",
   "bugs": "https://github.com/atlas-viewer/atlas/issues",
   "repository": {
     "type": "git",
@@ -9,17 +9,21 @@
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
-  "web": "dist/index.global.js",
   "types": "./dist/index.d.cts",
   "author": "Stephen Fraser <stephen.fraser@digirati.com>",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "exports": {
     ".": {
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./paths": {
+      "import": "./dist/paths.js",
+      "require": "./dist/paths.cjs"
     },
     "./allmaps": {
       "import": "./dist/allmaps.js",
@@ -29,6 +33,19 @@
       "import": "./dist/canvas.js",
       "require": "./dist/canvas.cjs"
     },
+    "./core": {
+      "import": "./dist/core.js",
+      "require": "./dist/core.cjs"
+    },
+    "./iiif": {
+      "import": "./dist/iiif.js",
+      "require": "./dist/iiif.cjs"
+    },
+    "./maps": {
+      "import": "./dist/maps.js",
+      "require": "./dist/maps.cjs"
+    },
+    "./package.json": "./package.json",
     "./react": {
       "import": "./dist/react.js",
       "require": "./dist/react.cjs"
@@ -37,11 +54,41 @@
       "import": "./dist/standalone.js",
       "require": "./dist/standalone.cjs"
     },
-    "./package.json": "./package.json"
+    "./scene": {
+      "import": "./dist/scene.js",
+      "require": "./dist/scene.cjs"
+    },
+    "./comparison": {
+      "import": "./dist/comparison.js",
+      "require": "./dist/comparison.cjs"
+    },
+    "./annotations": {
+      "import": "./dist/annotations.js",
+      "require": "./dist/annotations.cjs"
+    },
+    "./map": {
+      "import": "./dist/map.js",
+      "require": "./dist/map.cjs"
+    },
+    "./renderers": {
+      "import": "./dist/renderers.js",
+      "require": "./dist/renderers.cjs"
+    },
+    "./diagnostics": {
+      "import": "./dist/diagnostics.js",
+      "require": "./dist/diagnostics.cjs"
+    },
+    "./polygon-editor": {
+      "import": "./dist/polygon-editor.js",
+      "require": "./dist/polygon-editor.cjs"
+    },
+    "./polygon-editor/react": {
+      "import": "./dist/polygon-editor-react.js",
+      "require": "./dist/polygon-editor-react.cjs"
+    }
   },
   "scripts": {
     "build": "tsdown",
-    "build-umd": "tsdown --config ./tsdown.umd.ts",
     "dev": "tsdown --watch",
     "prepack": "tsdown",
     "lint": "publint",
@@ -49,19 +96,28 @@
     "test": "vitest",
     "build-vite": "vite build",
     "idea-test": "vitest --watch --reporter=dot --reporter=json --outputFile=.vitest-result.json",
-    "check:react": "node scripts/check-react.mjs"
+    "check:react": "node scripts/check-react.mjs",
+    "typecheck": "tsc -p tsconfig.production.json && tsc --noEmit",
+    "test:run": "vitest run",
+    "check:standalone": "node scripts/check-standalone.mjs",
+    "benchmark:world": "node scripts/benchmark-world.mjs",
+    "check:packed": "node scripts/check-packed.mjs",
+    "check:examples": "node scripts/check-examples.mjs",
+    "benchmark:bundle": "node scripts/bundle-size.mjs"
   },
   "dependencies": {
     "@atlas-viewer/dna": "^0.5.0",
     "@atlas-viewer/iiif-image-api": "^2.2.2",
     "@iiif/presentation-3": ">=2",
+    "@iiif/presentation-3-normalized": "^0.9.7",
+    "mitt": "^3.0.1",
     "scheduler": "^0.27.0"
   },
   "peerDependencies": {
-    "@iiif/helpers": ">=1.1.0",
-    "react": ">=17.0",
-    "react-dom": ">=17.0",
-    "react-reconciler": ">=0.29.0"
+    "react": "^18.2.0 || ^19.2.0",
+    "react-dom": "^18.2.0 || ^19.2.0",
+    "react-reconciler": "~0.29.0 || ~0.33.0",
+    "polygon-editor": "^1.0.0"
   },
   "sideEffects": [
     "./dist/index.js",
@@ -73,21 +129,25 @@
   ],
   "devDependencies": {
     "@allmaps/transform": "1.0.0-beta.53",
-    "@iiif/presentation-3-normalized": "^0.9.7",
+    "@iiif/helpers": "1.1.0",
     "@storylite/storylite": "^0.15.1",
     "@storylite/vite-plugin": "^0.15.0",
     "@types/nanoid": "^3.0.0",
     "@types/node": "~18",
+    "@types/prismjs": "^1.26.6",
     "@types/react": "^18.0.28",
     "@types/react-dom": "^18.0.11",
     "@types/react-reconciler": "^0.28.8",
     "@types/scheduler": "^0.16.2",
     "@vitejs/plugin-react": "^1.3.2",
+    "esbuild": "0.25.11",
     "happy-dom": "^6.0.3",
     "lru-cache": "^7.17.0",
     "nanoid": "^5.0.7",
     "normalize-wheel": "^1.0.1",
+    "polygon-editor": "1.0.0",
     "prettier": "^2.4.1",
+    "prismjs": "^1.30.0",
     "publint": "^0.3.15",
     "react": "^19.2.0",
     "react-16": "npm:react@16",
@@ -112,6 +172,15 @@
       "optional": true
     },
     "react-native": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-reconciler": {
+      "optional": true
+    },
+    "polygon-editor": {
       "optional": true
     }
   },

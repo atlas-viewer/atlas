@@ -29,9 +29,10 @@ export type Preset = {
 export type PresetArgs = {
   viewport: Viewer;
   forceRefresh: () => void;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: any;
-  interactionMode?: 'popmotion' | 'pdf-scroll-zone';
-  runtimeOptions?: RuntimeOptions;
+  runtimeOptions?: Partial<RuntimeOptions>;
   containerElement?: HTMLDivElement;
   canvasElement?: HTMLCanvasElement;
   parityCanvasElement?: HTMLCanvasElement;

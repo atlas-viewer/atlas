@@ -1,6 +1,9 @@
 /** LRU bitmap retention with a soft budget for the current viewport's working set. */
 export class TileCanvasCache extends Map<string, HTMLCanvasElement> {
-  readonly maxSize = 64 * 1024 * 1024;
+  constructor(readonly maxSize = 64 * 1024 * 1024) {
+    super();
+    if (!Number.isSafeInteger(maxSize) || maxSize < 0) throw new RangeError('Invalid Canvas cache budget');
+  }
   calculatedSize = 0;
   private sizes = new Map<string, number>();
   private protectedKeys = new Set<string>();
@@ -26,11 +29,12 @@ export class TileCanvasCache extends Map<string, HTMLCanvasElement> {
   set(key: string, canvas: HTMLCanvasElement) {
     if (super.get(key) === canvas) return this;
     this.delete(key);
-    const size = Math.min(this.maxSize, Math.max(1, (canvas.width || 0) * (canvas.height || 0) * 4));
+    const size = Math.max(1, (canvas.width || 0) * (canvas.height || 0) * 4);
     super.set(key, canvas);
     this.sizes.set(key, size);
     this.calculatedSize += size;
-    this.trim();
+    // Keep the new bitmap until its first presentation, even when it alone exceeds the limit.
+    this.trim(key);
     return this;
   }
 
@@ -49,12 +53,12 @@ export class TileCanvasCache extends Map<string, HTMLCanvasElement> {
     this.protectedKeys.clear();
   }
 
-  private trim() {
+  private trim(justInserted?: string) {
     // Visible tiles may exceed the retention budget. Evicting them would cause an
     // endless load/evict/reload loop; release the excess when the viewport changes.
     for (const key of this.keys()) {
       if (this.calculatedSize <= this.maxSize) break;
-      if (!this.protectedKeys.has(key)) this.delete(key);
+      if (!this.protectedKeys.has(key) && (this.size > 1 || key !== justInserted)) this.delete(key);
     }
   }
 }

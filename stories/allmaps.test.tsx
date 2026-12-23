@@ -1,9 +1,12 @@
 import React from 'react';
+import { act, setupActEnvironment } from '../src/__tests__/helpers/react-act';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { LoadAllmapsURL } from './allmaps.stories';
 import { AtlasAuto } from '../src/modules/react-reconciler/components/AtlasAuto';
 import annotation from './fixtures/allmaps-east-boston.json';
+
+setupActEnvironment();
 
 vi.mock('../src/modules/react-reconciler/components/AtlasAuto', () => ({ AtlasAuto: vi.fn(() => null) }));
 const container = document.createElement('div');
@@ -16,21 +19,23 @@ const info = {
   tiles: [{ width: 1024, scaleFactors: [1, 2, 4, 8] }],
 };
 const response = (json: unknown) => ({ ok: true, json: async () => json });
-function mount() {
+async function mount() {
   root = createRoot(container);
-  root.render(<LoadAllmapsURL />);
+  await act(async () => root.render(<LoadAllmapsURL />));
 }
-function click(text: string) {
-  Array.from(container.querySelectorAll('button'))
-    .find((button) => button.textContent === text)!
-    .click();
+async function click(text: string) {
+  await act(async () => {
+    Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent === text)!
+      .click();
+  });
 }
 function mapProps() {
   const world = vi.mocked(AtlasAuto).mock.calls.at(-1)![0].children as React.ReactElement;
   return world.props.children.props;
 }
-afterEach(() => {
-  root?.unmount();
+afterEach(async () => {
+  await act(async () => root?.unmount());
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -38,7 +43,7 @@ afterEach(() => {
 test('loads a live annotation and IIIF metadata and fits the sheet beyond its control points', async () => {
   const fetchMock = vi.fn().mockResolvedValueOnce(response(annotation)).mockResolvedValueOnce(response(info));
   vi.stubGlobal('fetch', fetchMock);
-  mount();
+  await mount();
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 1 map(s)'));
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([annotation.id, `${source.id}/info.json`]);
   const map = mapProps();
@@ -71,10 +76,10 @@ test('unwraps a viewer URL, follows a linked page, shares IIIF metadata and unio
     return response(annotation);
   });
   vi.stubGlobal('fetch', fetchMock);
-  mount();
+  await mount();
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 1 map(s)'));
   fetchMock.mockClear();
-  click('New York (two maps on one image)');
+  await click('New York (two maps on one image)');
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 2 map(s), 1 IIIF service(s)'));
   expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/info.json'))).toHaveLength(1);
   expect(mapProps().bounds.east).toBeGreaterThan(-70);
@@ -94,7 +99,7 @@ test('reports a bad sheet without dropping the valid sheet', async () => {
       response(url.endsWith('/info.json') ? info : { type: 'AnnotationPage', items: [annotation, invalid] })
     )
   );
-  mount();
+  await mount();
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 1 map(s)'));
   expect(container.textContent).toContain('broken-sheet: Atlas does not support');
 });
@@ -110,13 +115,12 @@ test('aborts superseded loads and ignores late results', async () => {
     .mockResolvedValueOnce(response({ type: 'AnnotationPage', items: [annotation] }))
     .mockResolvedValueOnce(response(info));
   vi.stubGlobal('fetch', fetchMock);
-  mount();
+  await mount();
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-  click('Ghent (unavailable IIIF example)');
+  await click('Ghent (unavailable IIIF example)');
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 1 map(s)'));
   expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
-  resolveFirst({ ok: false, status: 500 });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await act(async () => resolveFirst({ ok: false, status: 500 }));
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.textContent).toContain('Loaded 1 map(s)');
 });
@@ -128,9 +132,11 @@ test('failed URLs can be retried with the same form', async () => {
     .mockResolvedValueOnce(response(annotation))
     .mockResolvedValueOnce(response(info));
   vi.stubGlobal('fetch', fetchMock);
-  mount();
+  await mount();
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain('404'));
-  container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await act(async () => {
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
   await vi.waitFor(() => expect(container.textContent).toContain('Loaded 1 map(s)'));
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });

@@ -127,3 +127,11 @@ describe('CanvasRenderer#paint imageSmoothingEnabled', () => {
     expect(context.imageSmoothingEnabled).toBe(false);
   });
 });
+
+test('source pixel crops preserve exact bounds when stretched', () => {
+  const { renderer, context } = createRenderer();
+  const paint = makeSingleImagePaint(renderer, 800, 600, 'crop');
+  paint.source = { x: 10, y: 20, width: 400, height: 300 };
+  renderer.paint(paint, 0, 5, 7, 100, 100);
+  expect(context.drawImage).toHaveBeenCalledWith(expect.anything(), 10, 20, 400, 300, 5, 7, 100, 100);
+});
