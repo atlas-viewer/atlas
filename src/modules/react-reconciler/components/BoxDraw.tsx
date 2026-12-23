@@ -35,7 +35,7 @@ function bindBoxDrawing(canvas: HTMLCanvasElement, runtime: Runtime, onCreate: D
     const first = point(e);
     canvas.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, start: first, end: first };
-    runtime.transitionManager.stopTransition();
+    runtime.transitionManager.stopTransition({ preserveResume: false });
     runtime.panMomentumActive = false;
   }
   function move(e: PointerEvent) {

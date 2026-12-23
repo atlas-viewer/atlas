@@ -38,7 +38,7 @@ export function cameraFor(getRuntime: () => Runtime) {
   let zoomTarget: Runtime['target'] | undefined;
   function interrupt(runtime: Runtime) {
     runtime.panMomentumActive = false;
-    runtime.transitionManager.stopTransition();
+    runtime.transitionManager.stopTransition({ preserveResume: false });
   }
 
   function zoom(value: number, absolute: boolean, options: CameraMoveOptions) {

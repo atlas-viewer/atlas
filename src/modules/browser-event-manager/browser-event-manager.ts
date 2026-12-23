@@ -6,6 +6,8 @@ import { distance } from '../../utils';
 export type BrowserEventManagerOptions = {
   /** Default 50ms **/
   simulationRate: number;
+  /** Passive embeds dispatch wheel events while leaving page scrolling to the browser. */
+  preventWheelDefault?: boolean;
 };
 
 export class BrowserEventManager {
@@ -141,7 +143,7 @@ export class BrowserEventManager {
   };
 
   onWheelEvent = (e: WheelEvent) => {
-    e.preventDefault();
+    if (this.options.preventWheelDefault !== false) e.preventDefault();
 
     this.onPointerEvent(e);
   };

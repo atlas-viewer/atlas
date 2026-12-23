@@ -294,7 +294,7 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
           const center = rt.getViewportCenter();
           const nextWidth = (rt.width * width) / oldWidth;
           const nextHeight = (rt.height * height) / oldHeight;
-          rt.transitionManager.stopTransition();
+          rt.transitionManager.stopTransition({ preserveResume: false });
           rt.setViewport({
             x: center.x - nextWidth / 2,
             y: center.y - nextHeight / 2,
@@ -435,7 +435,7 @@ export function atlas(element: HTMLElement, options: AtlasOptions = {}): AtlasVi
       },
       remove(node) {
         ensureActive();
-        world.removeChild(node);
+        world.detachWorldObject(node, true);
       },
       batch(callback) {
         ensureActive();

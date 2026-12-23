@@ -154,6 +154,8 @@ export function bindPolygonInput(
     helper.clock.flush();
   }
   function contact(e: PointerEvent) {
+    // Another pane can consume its own pointerup before our window listener runs.
+    if (e.button !== 0 || (e.target !== canvas && active === undefined)) return;
     contacts.add(e.pointerId);
     if (contacts.size > 1) backdrop = undefined;
     if (contacts.size > 1 && active !== undefined) cancel('multiple-pointers');
@@ -226,11 +228,12 @@ export function bindPolygonInput(
     }
   }
   function start(e: PointerEvent) {
+    if (e.button !== 0) return;
     handled = false;
     backdrop = undefined;
     if (active !== undefined) return;
     clearHover();
-    if (contacts.size > 1 || e.button !== 0 || e.isPrimary === false) return;
+    if (contacts.size > 1 || e.isPrimary === false) return;
     updateView();
     const match = hit(e);
     if (!match) {
@@ -253,7 +256,7 @@ export function bindPolygonInput(
     handled = true;
     block(e);
     runtime.panMomentumActive = false;
-    runtime.transitionManager.stopTransition();
+    runtime.transitionManager.stopTransition({ preserveResume: false });
     if (keyboard) (element?.current ?? canvas).focus({ preventScroll: true });
     if (!ready) return;
     try {
@@ -268,6 +271,8 @@ export function bindPolygonInput(
   function move(e: PointerEvent) {
     if (active !== e.pointerId) return;
     block(e);
+    // Movement reports the held buttons, not necessarily the button that changed.
+    if (e.buttons && !(e.buttons & 1)) return;
     const p = point(e);
     if (!p) return cancel('unmeasurable');
     modifiers(e);
@@ -276,10 +281,18 @@ export function bindPolygonInput(
     if (ready) cursor(helper.state.slowState.cursor);
   }
   function end(e: PointerEvent) {
+    // Never commit a drag at the release coordinates of a different button.
+    // Once the last button lifts, discard any preview even without pointer capture.
+    const secondary = e.type === 'pointerup' && e.button !== 0;
+    if (secondary && (e.buttons & 1)) return;
     contacts.delete(e.pointerId);
     const wasBackdrop = backdrop?.pointerId === e.pointerId;
     if (wasBackdrop && backdrop) {
-      if (e.type === 'pointerup' && Math.hypot(backdrop.clientX - e.clientX, backdrop.clientY - e.clientY) < 4) {
+      if (
+        e.type === 'pointerup' &&
+        !secondary &&
+        Math.hypot(backdrop.clientX - e.clientX, backdrop.clientY - e.clientY) < 4
+      ) {
         helper.tools.clearSelection();
         helper.clock.flush();
       }
@@ -290,7 +303,7 @@ export function bindPolygonInput(
       return;
     }
     block(e);
-    if (e.type === 'pointercancel') return cancel('pointercancel');
+    if (secondary || e.type === 'pointercancel') return cancel('pointercancel');
     const p = point(e);
     if (!p) return cancel('unmeasurable');
     modifiers(e);
@@ -319,7 +332,8 @@ export function bindPolygonInput(
     for (const key of pressed) helper.key.up(key);
     pressed.clear();
   }
-  function blur() {
+  function blur(event: Event) {
+    if (event.target instanceof Element) return;
     releaseKeys();
     backdrop = undefined;
     contacts.clear();
@@ -377,7 +391,8 @@ export function bindPolygonInput(
   win.addEventListener('pointermove', move, true);
   win.addEventListener('pointerup', end, true);
   win.addEventListener('pointercancel', end, true);
-  win.addEventListener('blur', blur, true);
+  // Captured blur also fires when the editor takes focus from another field.
+  win.addEventListener('blur', blur);
   win.addEventListener('keydown', keydown, true);
   if (keyboard) win.addEventListener('keyup', keyup, true);
   canvas.addEventListener('dblclick', doubleClick, true);
@@ -395,7 +410,7 @@ export function bindPolygonInput(
     win.removeEventListener('pointermove', move, true);
     win.removeEventListener('pointerup', end, true);
     win.removeEventListener('pointercancel', end, true);
-    win.removeEventListener('blur', blur, true);
+    win.removeEventListener('blur', blur);
     win.removeEventListener('keydown', keydown, true);
     win.removeEventListener('keyup', keyup, true);
     canvas.removeEventListener('dblclick', doubleClick, true);

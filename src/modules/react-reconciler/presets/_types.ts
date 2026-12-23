@@ -29,6 +29,8 @@ export type Preset = {
 export type PresetArgs = {
   viewport: Viewer;
   forceRefresh: () => void;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: any;
   runtimeOptions?: Partial<RuntimeOptions>;
   containerElement?: HTMLDivElement;

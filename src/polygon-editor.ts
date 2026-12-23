@@ -156,7 +156,8 @@ export function createPolygonEditor(viewer: Host, { shape, target, onChange }: P
   helper.clock.flush();
   ready = true;
   return {
-    helper,
+    // Keep the upstream helper type intact in bundled declarations.
+    helper: helper as ReturnType<typeof createHelper>,
     ...binding,
     /** Replace the current draft and begin a new history. */
     startShape(tool: PolygonDrawingTool = 'pen', id?: string) {

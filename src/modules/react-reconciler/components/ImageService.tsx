@@ -42,7 +42,7 @@ export function ImageService(props: ImageServiceProps) {
     rotation = 0,
     renderOptions,
   } = props;
-  // Preserve the existing vault-backed loader for explicitly sized URLs.
+  // Explicitly sized URLs use the shared Image API loader.
   const legacy =
     id !== undefined && width !== undefined && height !== undefined && timeout === undefined && fallback === undefined;
   const getTiles = useCallback(() => getTileFromImageService(id!, width!, height!), [id, width, height]);

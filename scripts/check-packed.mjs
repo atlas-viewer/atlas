@@ -1,4 +1,5 @@
 // Exercise the tarball with its real peer resolution, independent of the workspace.
+import { buildSync } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,12 +9,21 @@ const require = createRequire(import.meta.url);
 const scratch = mkdtempSync(join(tmpdir(), 'atlas-packed-'));
 const run = (cwd, cmd, args) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
 try {
-  if (!process.argv[2]) run(process.cwd(), 'npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', scratch]);
-  const tarball = process.argv[2] || join(
-    scratch,
-    readdirSync(scratch).find((name) => name.endsWith('.tgz'))
-  );
-  for (const version of ['standalone', '18', '19']) {
+  if (!process.argv[2])
+    run(process.cwd(), 'npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', scratch]);
+  const tarball =
+    process.argv[2] ||
+    join(
+      scratch,
+      readdirSync(scratch).find((name) => name.endsWith('.tgz'))
+    );
+  for (const [version, reconciler] of [
+    ['standalone'],
+    ['18.2.0', '0.29.0'],
+    ['18', '0.29.2'],
+    ['19.2.0', '0.33.0'],
+    ['19', '0.33.0'],
+  ]) {
     const dir = join(scratch, version);
     mkdirSync(dir);
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
@@ -23,9 +33,8 @@ try {
         : [
             'react@' + version,
             'react-dom@' + version,
-            'react-reconciler@' + (version === '18' ? '0.29.2' : '0.33.0'),
-            '@types/react@' + version,
-            '@types/react-dom@' + version,
+            '@types/react@' + version.split('.')[0],
+            '@types/react-dom@' + version.split('.')[0],
           ];
     run(dir, 'npm', [
       'install',
@@ -37,6 +46,55 @@ try {
       tarball,
       ...peers,
     ]);
+    // Exercise an existing React app upgrading without an explicit reconciler.
+    // Optional peers must leave React-free consumers clean.
+    if (reconciler) {
+      run(dir, process.execPath, [
+        '--input-type=module',
+        '-e',
+        `
+        import assert from 'node:assert/strict';
+        await assert.rejects(import('@atlas-viewer/atlas/canvas'), /react-reconciler/);
+      `,
+      ]);
+      run(dir, 'npm', [
+        'install',
+        '--prefer-offline',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        'react-reconciler@' + reconciler,
+      ]);
+    }
+    const entries = [
+      'standalone',
+      'scene',
+      'core',
+      'annotations',
+      'comparison',
+      'map',
+      'maps',
+      'allmaps',
+      'iiif',
+      'diagnostics',
+      'renderers',
+      'paths',
+    ];
+    if (reconciler) entries.push('', 'canvas', 'react');
+    // Browser bundlers resolve dynamic imports even when the app never calls them.
+    buildSync({
+      stdin: {
+        contents: entries
+          .map((entry, i) => `export * as api${i} from '@atlas-viewer/atlas${entry ? '/' + entry : ''}';`)
+          .join('\n'),
+        resolveDir: dir,
+      },
+      platform: 'browser',
+      format: 'esm',
+      bundle: true,
+      treeShaking: false,
+      write: false,
+    });
     if (!peers.length) {
       run(dir, process.execPath, [
         '--input-type=module',
@@ -45,7 +103,7 @@ try {
         import assert from 'node:assert/strict';
         import { createRequire } from 'node:module';
         const require = createRequire(import.meta.url);
-        for (const peer of ['react','react-dom','react-reconciler','polygon-editor']) assert.throws(()=>require.resolve(peer), {code:'MODULE_NOT_FOUND'});
+        for (const peer of ['react','react-dom','react-reconciler','polygon-editor','@iiif/helpers']) assert.throws(()=>require.resolve(peer), {code:'MODULE_NOT_FOUND'});
         for(const entry of ['standalone','scene','core','annotations','comparison','map','maps','allmaps','iiif','diagnostics','renderers']){
           const name='@atlas-viewer/atlas/'+entry;
           for(const api of [require(name), await import(name)]) {
@@ -121,7 +179,7 @@ try {
       }
       function Scene(){
         const camera=useCamera();
-        return <AtlasAuto width={400} height={200} camera={camera}>
+        return <AtlasAuto width={400} height={200} camera={camera} interactionMode="popmotion">
           <PolygonEditor initialShape={{open:true,points:[]}} onChange={shape => console.log(shape.points)} />
           <world-object width={400} height={200}><box target={{x:0,y:0,width:40,height:20}}/></world-object>
         </AtlasAuto>;
@@ -138,7 +196,6 @@ try {
       'es2022',
       '--module',
       'nodenext',
-      '--skipLibCheck',
       'consumer.tsx',
     ]);
     run(dir, process.execPath, [

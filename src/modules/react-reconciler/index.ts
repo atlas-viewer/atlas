@@ -7,7 +7,7 @@ export * from '../shared/ready-events';
 export * from './Atlas';
 // Components
 export * from './components/AtlasAuto';
-export * from './components/AtlasContext';
+export { AtlasContext, BoundsContext } from './components/AtlasContext';
 export {
   AnnotationPopup,
   type AnnotationPopupProps,

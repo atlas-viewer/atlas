@@ -1,4 +1,4 @@
-import { planImageLevels } from '../../iiif/image-levels';
+import { planTileSetLevels } from '../../iiif/image-levels';
 import React, { ReactNode, useMemo } from 'react';
 import { GetTile } from '../../iiif/shared';
 import { CompositeResourceProps } from '../../../spacial-content';
@@ -19,7 +19,7 @@ export const TileSet: React.FC<{
 }> = (props) => {
   const scale = props.width / (props.crop?.width || props.tiles.width);
   const { tiles, sizes, base, version3, fallback } = useMemo(
-    () => planImageLevels(props.tiles.imageService, { includeSizes: props.enableSizes }),
+    () => planTileSetLevels(props.tiles.imageService, { includeSizes: props.enableSizes }),
     [props.tiles.imageService, props.enableSizes]
   );
   const dimensions = { width: props.tiles.width, height: props.tiles.height };

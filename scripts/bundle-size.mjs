@@ -42,7 +42,17 @@ for (const dir of process.argv.length > 2 ? process.argv.slice(2) : ['dist']) {
       write: false,
       logLevel: 'silent',
       legalComments: 'none',
+    }).catch((error) => {
+      // Older releases may have the entry but lack a newly added symbol.
+      if (
+        process.argv.length > 2 &&
+        error.errors?.length &&
+        error.errors.every((e) => e.location?.file === '<stdin>' && e.text.startsWith('No matching export'))
+      )
+        return;
+      throw error;
     });
+    if (!result) continue;
     const bytes = result.outputFiles[0].contents;
     console.log(entry, symbol, bytes.length, gzipSync(bytes, { level: 9 }).length);
   }

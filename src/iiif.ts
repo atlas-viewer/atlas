@@ -4,7 +4,7 @@ export * from './modules/iiif/shared';
 export * from './modules/iiif/preload';
 export * from './modules/iiif/image-resource';
 
-// Manifest helpers require the optional @iiif/helpers peer only when called.
+// Presentation helpers load lazily and use the host’s global Vault.
 import type { GetTile } from './modules/iiif/shared';
 type ResourceReference = { id: string; type: string };
 type NormalizedResource = ResourceReference & { items: readonly ResourceReference[] };

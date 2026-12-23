@@ -28,6 +28,8 @@ type AtlasWithReconcilerProps = {
   onCreated?: (ctx: Preset) => void | Promise<void>;
   initializeViewport?: (ctx: Preset) => void;
   setIsReady: (value: boolean) => void;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   mode?: ViewerMode;
   bounds: RectReadOnly;
   preset: Preset | null;

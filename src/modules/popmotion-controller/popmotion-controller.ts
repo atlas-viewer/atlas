@@ -309,7 +309,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           stopPanMomentum();
           clearPanSamples();
           clearGestureState();
-          runtime.transitionManager.stopTransition();
+          runtime.transitionManager.stopTransition({ preserveResume: false });
           state.isPressing = false;
           state.hasMovedSincePress = false;
           clearMouseClickState();
@@ -532,7 +532,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           if (snapRotation && rotationGesture?.rotating && runtime.touchRotationEnabled) {
             // Release may precede the frame that applies the last touchmove.
             runtime.target.set(sourceTarget);
-            runtime.transitionManager.stopTransition();
+            runtime.transitionManager.stopTransition({ preserveResume: false });
             const remaining = rotationGesture.catchupAngle *
               (1 - easingFunctions.easeOutCubic(rotationGesture.catchupElapsed / TOUCH_ROTATION_CATCHUP_MS));
             const fingerAngle = runtime.viewRotation + remaining;
@@ -645,7 +645,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
           state.pointerStart.y = e.atlas.y;
           recordPanSample(runtime.target[1], runtime.target[2]);
 
-          runtime.transitionManager.stopTransition();
+          runtime.transitionManager.stopTransition({ preserveResume: false });
 
           state.isPressing = true;
           armHoldToHome(typeof e.clientX === 'number' ? e.clientX : 0, typeof e.clientY === 'number' ? e.clientY : 0);
@@ -707,7 +707,7 @@ export const popmotionController = (config: PopmotionControllerConfig = {}): Run
             clearGestureState();
           }
 
-          runtime.transitionManager.stopTransition();
+          runtime.transitionManager.stopTransition({ preserveResume: false });
 
           state.isPressing = true;
           if ((runtime.touchRotationEnabled || runtime.mode === 'sketch') && e.touches.length >= 2) {

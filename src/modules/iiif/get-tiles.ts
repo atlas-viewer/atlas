@@ -1,4 +1,4 @@
-import {
+import type {
   AnnotationNormalized,
   AnnotationPageNormalized,
   CanvasNormalized,
@@ -8,7 +8,7 @@ import type { GetTile } from './shared';
 import { getTileFromImageService } from './standalone';
 export { getTileFromImageService };
 
-// Only Presentation resources require the optional Vault and thumbnail helpers.
+// Keep the bundled thumbnail helper off the Image API loading path.
 async function getVaultHelper() {
   return (await import('./get-vault-helper')).getVaultHelper();
 }

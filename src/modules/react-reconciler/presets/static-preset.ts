@@ -11,18 +11,21 @@ import type { Preset, PresetArgs } from './_types';
 export type StaticPresetName = 'static-preset';
 
 export type StaticPresetOptions = {
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: any;
   interactive?: boolean;
 };
 
 export function staticPreset({
-  interactive = true,
+  interactive = false,
   runtimeOptions,
   viewport,
   forceRefresh,
   containerElement,
   overlayElement,
   controllerConfig,
+  onImageError,
 }: PresetArgs & StaticPresetOptions): Preset {
   if (!containerElement) {
     throw new Error('Invalid container');
@@ -40,6 +43,7 @@ export function staticPreset({
     : undefined;
 
   const staticRenderer = new StaticRenderer(containerElement, {
+    onImageError,
     background: 'transparent',
     addPart: false,
     setDraggableFalse: false,
@@ -64,7 +68,7 @@ export function staticPreset({
     runtimeOptions
   );
 
-  const em = new BrowserEventManager(containerElement, runtime);
+  const em = new BrowserEventManager(containerElement, runtime, { preventWheelDefault: interactive });
 
   return {
     name: 'static-preset',

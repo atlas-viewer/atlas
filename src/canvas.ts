@@ -16,7 +16,7 @@ export * from './modules/overlay-renderer/overlay-renderer';
 export * from './modules/popmotion-controller/popmotion-controller';
 export * from './modules/react-reconciler/Atlas';
 export * from './modules/react-reconciler/components/AtlasAuto';
-export * from './modules/react-reconciler/components/AtlasContext';
+export { AtlasContext, BoundsContext } from './modules/react-reconciler/components/AtlasContext';
 export * from './modules/react-reconciler/components/AtlasWithReconciler';
 export * from './modules/react-reconciler/components/BoxDraw';
 export * from './modules/react-reconciler/components/Container';
@@ -69,7 +69,7 @@ export { useCamera, useCameraState, useCameraTour, type CameraHandle } from './m
 export { HomeInset, type HomeInsetProps } from './modules/react-reconciler/components/HomeInset';
 export { ScrollTour, useTourState, type ScrollTourProps } from './modules/react-reconciler/components/ScrollTour';
 export { ImageLayout, type ImageLayoutProps } from './modules/react-reconciler/components/ImageLayout';
-export * from './modules/react-reconciler/components/AnnotationPopup';
+export { AnnotationPopup, type AnnotationPopupProps, HtmlAnchor, type HtmlAnchorProps } from './modules/react-reconciler/components/AnnotationPopup';
 export * from './modules/react-reconciler/components/AnnotationEditor';
 export type { RendererChoice, RendererStatus } from './diagnostics';
 

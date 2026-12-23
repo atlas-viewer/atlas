@@ -14,6 +14,8 @@ export function usePreset(
     forceRefresh?: any;
     /** Capture world-space camera state separately from the CSS surface dimensions. */
     onBeforeUnmount?: (preset: Preset) => void;
+    /** @deprecated Popmotion is the default controller. */
+    interactionMode?: 'popmotion';
     controllerConfig?: PresetArgs['controllerConfig'];
     unstable_webglRenderer?: boolean;
     onWebGLFallback?: PresetArgs['onWebGLFallback'];

@@ -6,7 +6,7 @@ Use it for a single scanned page, a spread of pages, an image with annotations, 
 
 [Getting started](#getting-started) · [IIIF images](#iiif-images) · [React](#react) · [API reference](#api-reference) · [Development](#development)
 
-For the native Swift package and iOS demo, see [Atlas for iOS](ios/README.md).
+Upgrading from v3? Read the [compatibility and migration notes](docs/v4-readiness.md) before changing your imports.
 
 ## Installation
 
@@ -19,7 +19,7 @@ Choose the entry point that fits your application:
 | Import                           | Use it for                                                                                                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@atlas-viewer/atlas/core`       | `createViewer()` for a React-free Canvas viewer with an HTML overlay. Also includes the standalone APIs and additional renderers.                                                           |
-| `@atlas-viewer/atlas/iiif`       | Image service, preload and manifest helpers. Manifest helpers require IIIF Vault and `@iiif/helpers`.                                                                                       |
+| `@atlas-viewer/atlas/iiif`       | Image service, preload and manifest helpers. Manifest helpers require a global IIIF Vault.                                                                                       |
 | `@atlas-viewer/atlas/polygon-editor/react` | JSX editing and [input for an existing helper](docs/polygon-editor-migration.md). |
 | `@atlas-viewer/atlas/polygon-editor` | Edit one polygon or open path with the optional `polygon-editor@^1` peer. |
 | `@atlas-viewer/atlas/scene`      | Scene objects, polygons, coordinate conversion and visible regions. |
@@ -30,17 +30,20 @@ Choose the entry point that fits your application:
 
 ES modules, CommonJS, and TypeScript declarations are included. The viewer runs in a browser: create it after its element is mounted. In an application with server rendering, initialise it in a client effect.
 
-For React, choose the pair that matches your application.
+For React, explicitly install the matching reconciler in your application, including when upgrading from v3. Atlas keeps it optional for React-free installations.
 
 ```sh
 # React 19.2 and later in the 19.x series
 npm install react@^19.2 react-dom@^19.2 react-reconciler@~0.33.0
 
-# React 18.2 and later in the 18.x series
-npm install react@^18.2 react-dom@^18.2 react-reconciler@~0.29.2
+# React 18.3.1
+npm install react@^18.3.1 react-dom@^18.3.1 react-reconciler@0.29.2
+
+# Applications pinned to React 18.2
+npm install react@18.2.0 react-dom@18.2.0 react-reconciler@0.29.0
 ```
 
-Standalone viewers can omit React. Install `@iiif/helpers` when resolving Presentation manifests and canvases through Vault. See the [v4 integration guide](docs/v4-integration.md) for migration examples and polygon editing guidance.
+Standalone viewers can omit React. Image API viewers work without Vault. The legacy Presentation helpers use the host’s global Vault and load their bundled thumbnail helper on demand. See the [v4 integration guide](docs/v4-integration.md) for migration examples and polygon editing guidance.
 
 ## Getting started
 

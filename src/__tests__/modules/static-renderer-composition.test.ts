@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { StaticRenderer } from '../../modules/static-renderer/static-renderer';
 import { SingleImage } from '../../spacial-content/single-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
@@ -116,3 +116,40 @@ test('Runtime renders a nested container scene through the static renderer', () 
     runtime.dispose();
   }
 });
+
+test.each([{ resourceMask: [], affine: [1, 0, 0, 1, 0, 0] }, { affine: undefined }])(
+  'unsupported warp %o leaves later DOM layers visible',
+  (tile) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onImageError = vi.fn();
+    const container = document.createElement('div');
+    const renderer = new StaticRenderer(container, { onImageError });
+    const world = new World(100, 100);
+    const warp = Object.assign(new SingleImage({ uri: 'warp.jpg', width: 100, height: 100 }), {
+      isWarped: true,
+      getWarpTile: () => ({ ...tile, indices: [0, 1, 2] }),
+    });
+    const image = new SingleImage({ uri: 'image.jpg', width: 100, height: 100 });
+    try {
+      for (let frame = 0; frame < 2; frame++) {
+        renderer.beforeFrame(world, 16, target);
+        for (const paint of [warp, image]) {
+          renderer.prepareLayer(paint, target);
+          renderer.paint(paint, 0, 0, 0, 100, 100);
+          renderer.afterPaintLayer(paint);
+        }
+        renderer.afterFrame(world, 16, target);
+        expect(container.querySelectorAll('img')).toHaveLength(1);
+        expect(container.contains(image.__host)).toBe(true);
+      }
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(onImageError).toHaveBeenCalledTimes(1);
+      expect(onImageError).toHaveBeenCalledWith(
+        expect.objectContaining({ renderer: 'dom', severity: 'recoverable', willRetry: false })
+      );
+    } finally {
+      warn.mockRestore();
+      renderer.reset();
+    }
+  }
+);

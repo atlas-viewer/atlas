@@ -52,7 +52,7 @@ export function attachHomeNavigator(viewer: AtlasViewer, canvas: HTMLCanvasEleme
     if (!point) return;
     event.preventDefault();
     runtime.panMomentumActive = false;
-    runtime.transitionManager.stopTransition();
+    runtime.transitionManager.stopTransition({ preserveResume: false });
     const center = runtime.getViewportCenter();
     const dx = point.x - center.x,
       dy = point.y - center.y;

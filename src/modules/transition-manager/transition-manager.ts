@@ -70,7 +70,7 @@ export class TransitionManager {
     const timeline = { draw, finish };
     this.timeline = timeline;
     return () => {
-      if (this.timeline === timeline) this.stopTransition();
+      if (this.timeline === timeline) this.stopTransition({ preserveResume: false });
     };
   }
 
@@ -103,7 +103,10 @@ export class TransitionManager {
     this.isConstraining = false;
   }
 
-  stopTransition({ preserveResume = false } = {}) {
+  /** A bare stop keeps the v3 resume target but settles observers as interrupted.
+   * Resize explicitly preserves observers, while user gestures discard both. */
+  stopTransition(options?: { preserveResume?: boolean }) {
+    const preserveResume = options?.preserveResume ?? true;
     if (preserveResume && this.lastHome && this.hasPending()) {
       this.lastHome.transition = {
         duration: Math.max(0, this.pendingTransition.total_time - this.pendingTransition.elapsed_time),
@@ -111,7 +114,7 @@ export class TransitionManager {
       };
     }
     if (!preserveResume) this.clearResumeState();
-    else if (!this.lastHome && !this.lastGoToRegion) this.finishMove(false);
+    else if (!options?.preserveResume || (!this.lastHome && !this.lastGoToRegion)) this.finishMove(false);
     this.pendingTransition.callback = undefined;
     this.pendingTransition.rotation = undefined;
     this.pendingTransition.from = dna(this.runtime.target);

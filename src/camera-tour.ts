@@ -174,7 +174,7 @@ export function createCameraTour<T = unknown>(
   function seek(value: number, chapter?: number) {
     if (!Number.isFinite(value)) throw new RangeError('Tour progress must be finite');
     runtime.panMomentumActive = false;
-    manager.stopTransition();
+    manager.stopTransition({ preserveResume: false });
     progress = Math.max(0, Math.min(1, value));
     if (chapter === undefined) {
       runtime.setViewport(sample(progress));
@@ -281,7 +281,7 @@ export function createCameraTour<T = unknown>(
         publish();
       }
       if (!total) {
-        manager.stopTransition();
+        manager.stopTransition({ preserveResume: false });
         draw(runtime.target, 1);
         runtime.updateNextFrame();
         runtime.updateControllerPosition();

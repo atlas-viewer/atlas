@@ -176,3 +176,37 @@ test('chained zoom destinations accumulate and interruption clears the destinati
   expect(await second).toBe(false);
   expect(camera.destination()).toBeUndefined();
 });
+
+test('a new listener sees a return to a viewport rendered before it subscribed', () => {
+  const { runtime } = scene();
+  const render = (x: number) => {
+    runtime.setViewport({ x, y: 200, width: 400, height: 300 });
+    runtime.updateNextFrame();
+    runtime.render(performance.now());
+  };
+  const remove = runtime.addViewportChangeListener(() => {});
+  render(100);
+  remove();
+  render(200);
+  const positions: number[] = [];
+  runtime.addViewportChangeListener(({ viewport }) => positions.push(viewport.x));
+  render(100);
+  render(100);
+  expect(positions).toEqual([100]);
+});
+
+test('a v3 stop can resume the last region but an explicit cancellation cannot', async () => {
+  const { camera, runtime, tick } = scene();
+  const manager = runtime.transitionManager;
+  const move = camera.fit({ x: 350, y: 240, width: 400, height: 300 }, { duration: 500 });
+  const destination = camera.destination();
+  expect(destination).toBeDefined();
+  tick(100);
+  manager.stopTransition();
+  expect(await move).toBe(false);
+  manager.resumeTransition();
+  expect(camera.destination()).toEqual(destination);
+  manager.stopTransition({ preserveResume: false });
+  manager.resumeTransition();
+  expect(camera.destination()).toBeUndefined();
+});

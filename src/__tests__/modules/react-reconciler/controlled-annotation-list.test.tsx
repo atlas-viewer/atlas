@@ -63,6 +63,7 @@ function Annotations({ report }: { report: (list: AnnotationList) => void }) {
             <RegionHighlight
               key={region.id}
               region={region}
+              style={{ backgroundColor: 'orange', outline: '2px solid red' }}
               isEditing={list.selectedAnnotation === region.id}
               onSave={list.onUpdateAnnotation}
               onClick={(annotation) => {
@@ -99,6 +100,18 @@ test('annotation clicks select and switch, while background clicks only exit a s
   await flushRender();
   expect(list!.selectedAnnotation).toBe('first');
   expect(list!.isEditing).toBe(true);
+
+  // The portal takes over the live bounds, keeping one styled box through a drag.
+  const layers = runtime.world.getObjects()[0]!.layers;
+  expect(layers).toHaveLength(1);
+  expect(layers[0]).toMatchObject({
+    props: { html: true, style: { backgroundColor: 'orange', outline: '2px solid red' } },
+  });
+
+  // Clicking an already selected region should still stop propagation in sketch mode.
+  click(15, 15);
+  await flushRender();
+  expect(list!.selectedAnnotation).toBe('first');
 
   click(55, 15);
   await flushRender();

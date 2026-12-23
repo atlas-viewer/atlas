@@ -123,3 +123,86 @@ test('temporary composition changes are observed without duplicate frame events'
   release();
   expect(detach).toHaveBeenCalledOnce();
 });
+
+test.each([2000, 1024])('a preset rebuild on a new page of width %i cannot restore an old zoom later', async (size) => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+  let runtime!: Runtime;
+  const created = (ctx: Preset) => {
+    runtime = ctx.runtime;
+  };
+  const config = { enableWheel: false };
+  const render = async (width: number, rebuild = false) => {
+    await act(async () =>
+      root.render(
+        <Atlas
+          width={400}
+          height={400}
+          renderPreset="static-preset"
+          onCreated={created}
+          controllerConfig={rebuild ? config : undefined}
+        >
+          <world-object key={width} width={width} height={width} />
+        </Atlas>
+      )
+    );
+    runtime.render(performance.now());
+  };
+  try {
+    await render(1000);
+    const original = runtime;
+    runtime.setViewport({ x: 300, y: 300, width: 100, height: 100 });
+    await render(size, true);
+    expect(runtime).not.toBe(original);
+    runtime.goHome();
+    runtime.render(performance.now());
+    await render(1000, true);
+    expect(runtime.isViewportAtHome()).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
+  }
+});
+
+test.each([
+  [undefined, undefined, 0],
+  ['dom', undefined, 1],
+  ['dom', false, 0],
+  [undefined, true, 1],
+] as const)(
+  'DOM renderer %s and explicit interactive=%s attach %s controllers',
+  async (renderer, interactive, count) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    let runtime!: Runtime;
+    try {
+      await act(async () =>
+        root.render(
+          <Atlas
+            width={400}
+            height={300}
+            renderer={renderer}
+            renderPreset={interactive === undefined ? 'static-preset' : ['static-preset', { interactive }]}
+            onCreated={(ctx) => {
+              runtime = ctx.runtime;
+            }}
+          >
+            <world-object width={1600} height={1200} />
+          </Atlas>
+        )
+      );
+      expect(runtime.controllers).toHaveLength(count);
+    const node = host.querySelector('.atlas-static-container')!;
+    const event = new KeyboardEvent('keydown', {key:'ArrowRight', cancelable:true});
+    node.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(Boolean(count));
+    const wheel = new WheelEvent('wheel', { cancelable: true, deltaY: 120 });
+    node.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(Boolean(count));
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
+);

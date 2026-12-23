@@ -25,7 +25,7 @@ export * from './objects/text';
 export * from './objects/text-label';
 export * from './utility/easing-functions';
 export * from './utility/merge-styles';
-export * from './modules/react-reconciler/components/AtlasContext';
+export { AtlasContext, BoundsContext } from './modules/react-reconciler/components/AtlasContext';
 export {
   AnnotationPopup,
   type AnnotationPopupProps,

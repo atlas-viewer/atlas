@@ -24,6 +24,8 @@ export type DefaultPresetOptions = {
   maxTextureCacheBytes?: number;
   maxCanvasCacheBytes?: number;
   imageResourceStore?: import('../../shared/image-resource-store').ImageResourceStore;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: any;
   unstable_webglRenderer?: boolean;
   interactive?: boolean;
@@ -181,7 +183,7 @@ export function defaultPreset({
   );
   runtimeRef.current = runtime;
 
-  const em = new BrowserEventManager(canvasElement, runtime);
+  const em = new BrowserEventManager(canvasElement, runtime, { preventWheelDefault: interactive });
 
   return {
     name: 'default-preset',

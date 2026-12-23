@@ -9,7 +9,7 @@ import {
 import { Box } from '../../../objects/box';
 import { useMode } from './use-mode';
 import { useRuntime } from './use-runtime';
-import { useCanvas } from './use-canvas';
+import { useAtlas } from './use-atlas';
 import { useIsomorphicLayoutEffect } from '../utility/react';
 import type { Projection } from '../../../types';
 
@@ -67,7 +67,8 @@ function resize(rect: Options, direction: ResizeDirection, dx: number, dy: numbe
 export const useResizeWorldItem = (props: Options, onSave: (item: Projection) => void) => {
   const mode = useMode();
   const runtime = useRuntime();
-  const canvas = useCanvas();
+  const preset = useAtlas();
+  const surface = preset?.canvas ?? preset?.container;
   const portalRef = useRef<Box | null>(null);
   const active = useRef<{ cancel: () => void; move: (event: Input) => void }>();
   const [isEditing, setIsEditing] = useState(false);
@@ -79,13 +80,13 @@ export const useResizeWorldItem = (props: Options, onSave: (item: Projection) =>
   }, [onSave, props.constrain]);
   useIsomorphicLayoutEffect(
     () => () => active.current?.cancel(),
-    [canvas, runtime, mode, props.x, props.y, props.width, props.height]
+    [surface, runtime, mode, props.x, props.y, props.width, props.height]
   );
 
   // Keep the original entry point for consumers binding mouse and touch separately.
   const mouseEvent = useCallback(
     (direction: ResizeDirection) => (event: Start) => {
-      if (!canvas || !runtime || mode !== 'sketch' || active.current) return;
+      if (!surface || !runtime || mode !== 'sketch' || active.current) return;
       if ('button' in event && event.button !== 0) return;
       const target = event.currentTarget;
       const win = target.ownerDocument.defaultView;
@@ -96,7 +97,7 @@ export const useResizeWorldItem = (props: Options, onSave: (item: Projection) =>
       if ('touches' in event && !touch) return;
       event.preventDefault();
       function world(point: Point) {
-        const { left, top } = canvas!.getBoundingClientRect();
+        const { left, top } = surface!.getBoundingClientRect();
         return runtime!.viewerToWorld(point.clientX - left, point.clientY - top);
       }
       const origin = world('touches' in event ? event.changedTouches[0] : event);
@@ -127,7 +128,10 @@ export const useResizeWorldItem = (props: Options, onSave: (item: Projection) =>
         const next = world(point);
         const region = resize(initial, direction, next.x - origin.x, next.y - origin.y, e);
         if (!constrain.current) return region;
-        const constrained = constrain.current({ ...region, x: initial.x + region.x, y: initial.y + region.y }, direction);
+        const constrained = constrain.current(
+          { ...region, x: initial.x + region.x, y: initial.y + region.y },
+          direction
+        );
         return { ...constrained, x: constrained.x - initial.x, y: constrained.y - initial.y };
       }
       const release = () => {
@@ -186,7 +190,7 @@ export const useResizeWorldItem = (props: Options, onSave: (item: Projection) =>
         listen(win, 'mouseup', finish);
       }
     },
-    [canvas, runtime, mode, props.width, props.height, props.x, props.y, props.maintainAspectRatio, props.aspectRatio]
+    [surface, runtime, mode, props.width, props.height, props.x, props.y, props.maintainAspectRatio, props.aspectRatio]
   );
 
   const getHandleProps = useCallback(

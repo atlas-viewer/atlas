@@ -14,6 +14,8 @@ export type CanvasPresetName = 'canvas-preset';
 export type CanvasPresetOptions = {
   maxCanvasCacheBytes?: number;
   imageResourceStore?: import('../../shared/image-resource-store').ImageResourceStore;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: any;
   interactive?: boolean;
   dpi?: number;
@@ -110,7 +112,7 @@ export function canvasPreset({
   );
   runtimeRef.current = runtime;
 
-  const em = new BrowserEventManager(canvasElement, runtime);
+  const em = new BrowserEventManager(canvasElement, runtime, { preventWheelDefault: interactive });
 
   return {
     name: 'canvas-preset',

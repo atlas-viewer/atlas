@@ -232,7 +232,11 @@ export class World extends BaseObject<WorldProps, WorldObject> {
   }
 
   removeChild(item: WorldObject) {
-    this.detachWorldObject(item, true);
+    // v3 allowed a descriptor with a matching id. Reparenting remains identity-only.
+    const child = this.objectSlots.has(item)
+      ? item
+      : item.id && this.objects.find((obj) => obj?.id === item.id);
+    if (child) this.detachWorldObject(child, true);
   }
 
   /** Detach without disposing when reparenting between scene nodes. */

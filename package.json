@@ -13,7 +13,8 @@
   "author": "Stephen Fraser <stephen.fraser@digirati.com>",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "exports": {
     ".": {
@@ -108,13 +109,14 @@
     "@atlas-viewer/dna": "^0.5.0",
     "@atlas-viewer/iiif-image-api": "^2.2.2",
     "@iiif/presentation-3": ">=2",
+    "@iiif/presentation-3-normalized": "^0.9.7",
+    "mitt": "^3.0.1",
     "scheduler": "^0.27.0"
   },
   "peerDependencies": {
-    "@iiif/helpers": ">=1.1.0",
     "react": "^18.2.0 || ^19.2.0",
     "react-dom": "^18.2.0 || ^19.2.0",
-    "react-reconciler": "~0.29.2 || ~0.33.0",
+    "react-reconciler": "~0.29.0 || ~0.33.0",
     "polygon-editor": "^1.0.0"
   },
   "sideEffects": [
@@ -127,7 +129,7 @@
   ],
   "devDependencies": {
     "@allmaps/transform": "1.0.0-beta.53",
-    "@iiif/presentation-3-normalized": "^0.9.7",
+    "@iiif/helpers": "1.1.0",
     "@storylite/storylite": "^0.15.1",
     "@storylite/vite-plugin": "^0.15.0",
     "@types/nanoid": "^3.0.0",
@@ -176,9 +178,6 @@
       "optional": true
     },
     "react-reconciler": {
-      "optional": true
-    },
-    "@iiif/helpers": {
       "optional": true
     },
     "polygon-editor": {

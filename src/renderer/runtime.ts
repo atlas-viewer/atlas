@@ -159,7 +159,7 @@ export class Runtime {
   setTouchRotationEnabled(enabled: boolean) {
     this.touchRotationEnabled = enabled;
     if (!enabled && this.transitionManager.getPendingTransition().rotation) {
-      this.transitionManager.stopTransition();
+      this.transitionManager.stopTransition({ preserveResume: false });
     }
   }
 
@@ -769,9 +769,9 @@ export class Runtime {
   resize(fromWidth: number, toWidth: number, fromHeight: number, toHeight: number) {
     // Step 1. Do we need to calculate a new focal point?
 
-    if (this.transitionManager.hasPending()) {
-      this.transitionManager.stopTransition({ preserveResume: true });
-    }
+    // A previously stopped move may be resumed manually, never by an unrelated resize.
+    const resume = this.transitionManager.hasPending();
+    this.transitionManager.stopTransition({ preserveResume: resume });
 
     // @todo figure out if there is some focal point that we can trim, given the resize request.
     //      for example if it expand beyond the world, we can crop the focal point.
@@ -794,7 +794,7 @@ export class Runtime {
     this.updateControllerPosition();
     this.pendingUpdate = true;
 
-    this.transitionManager.resumeTransition();
+    if (resume) this.transitionManager.resumeTransition();
   }
 
   updateFocalPosition(widthDiff?: number, heightDiff?: number) {
@@ -864,6 +864,8 @@ export class Runtime {
 
   /** Subscribe once per changed rendered viewport, including live sketch pinches and pans. */
   addViewportChangeListener(listener: (event: ViewportChangeEvent) => void) {
+    // No snapshots are taken while disconnected. Start a fresh comparison on reconnect.
+    if (!this.viewportSubscribers.size) this.lastViewportState = [];
     this.viewportSubscribers.add(listener);
     return () => { this.viewportSubscribers.delete(listener); };
   }
@@ -896,7 +898,7 @@ export class Runtime {
   } = {}) {
     const target = this.getHomeTarget({ position: DnaFactory.projection(box), paddingPx: options.padding ?? 0 });
     if (options.transition?.duration === 0) {
-      this.transitionManager.stopTransition();
+      this.transitionManager.stopTransition({ preserveResume: false });
       this.setViewport(target);
       this.updateControllerPosition();
       return;
@@ -1474,7 +1476,7 @@ export class Runtime {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.transitionManager.stopTransition();
+    this.transitionManager.stopTransition({ preserveResume: false });
     this.comparison?.destroy();
     this.comparisonSubscribers.clear();
     this.stopControllers();
@@ -1558,7 +1560,7 @@ export class Runtime {
     });
 
     if (options.immediate) {
-      this.transitionManager.stopTransition();
+      this.transitionManager.stopTransition({ preserveResume: false });
       this.setViewport(homeTarget);
       this.constrainBounds(this.target, { ref: true });
       this.updateControllerPosition();

@@ -14,12 +14,15 @@ importers:
       '@atlas-viewer/iiif-image-api':
         specifier: ^2.2.2
         version: 2.2.2
-      '@iiif/helpers':
-        specifier: '>=1.1.0'
-        version: 1.1.0(@atlas-viewer/iiif-image-api@2.2.2)(@iiif/parser@2.1.0)
       '@iiif/presentation-3':
         specifier: '>=2'
         version: 2.2.2
+      '@iiif/presentation-3-normalized':
+        specifier: ^0.9.7
+        version: 0.9.7
+      mitt:
+        specifier: ^3.0.1
+        version: 3.0.1
       scheduler:
         specifier: ^0.27.0
         version: 0.27.0
@@ -27,9 +30,9 @@ importers:
       '@allmaps/transform':
         specifier: 1.0.0-beta.53
         version: 1.0.0-beta.53
-      '@iiif/presentation-3-normalized':
-        specifier: ^0.9.7
-        version: 0.9.7
+      '@iiif/helpers':
+        specifier: 1.1.0
+        version: 1.1.0(@atlas-viewer/iiif-image-api@2.2.2)(@iiif/parser@2.1.0)
       '@storylite/storylite':
         specifier: ^0.15.1
         version: 0.15.1(@types/node@18.19.31)(@types/react-dom@18.2.24)(@types/react@18.2.75)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(typescript@5.9.3)
@@ -1436,6 +1439,9 @@ packages:
     resolution: {integrity: sha512-ZDY+bPm5zTTF+YpCrAU9nK0UgICYPT0QtT1NZWFv4s++TNkcgVaT0g6+4R2uI4MjQjzysHB1zxuWL50hzaeXiw==}
     engines: {node: '>= 0.6'}
 
+  mitt@3.0.1:
+    resolution: {integrity: sha512-vKivATfr97l2/QBCYAkXYDbrIWPM2IIKEl7YPhjCvKlG3kE2gm+uBo6nEXK3M5/Ffh/FLpKExzOQ3JJoJGFKBw==}
+
   ml-array-max@2.0.0:
     resolution: {integrity: sha512-QQZ4kENwpWmyNb98UXRDFXrmtIXuXtt1+bSbda/2KA85+F+rrJP8hZk6QOkCQXM2Th9mUDYdq/PNByPdT9ID4A==}
 
@@ -2415,7 +2421,7 @@ snapshots:
       '@iiif/presentation-2': 1.0.4(@iiif/presentation-3@2.2.2)
       '@iiif/presentation-3': 2.2.2
       '@iiif/presentation-3-normalized': 0.9.7
-      '@types/geojson': 7946.0.14
+      '@types/geojson': 7946.0.16
 
   '@iiif/presentation-2@1.0.4(@iiif/presentation-3@2.2.2)':
     dependencies:
@@ -3131,6 +3137,8 @@ snapshots:
   mime-types@2.1.35:
     dependencies:
       mime-db: 1.52.0
+
+  mitt@3.0.1: {}
 
   ml-array-max@2.0.0:
     dependencies:

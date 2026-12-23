@@ -1,5 +1,9 @@
 /** @vitest-environment happy-dom */
 import React from 'react';
+import type { ImageService as Service } from '@iiif/presentation-3';
+import { TileSet } from '../../../modules/react-reconciler/components/TileSet';
+import { loadIIIFImageResource } from '../../../modules/iiif/image-resource';
+import type { CompositeResource } from '../../../spacial-content/composite-resource';
 import { ImageLayout } from '../../../modules/react-reconciler/components/ImageLayout';
 import { afterEach, expect, test, vi } from 'vitest';
 import { AtlasImage, ImageService, ReactAtlas, staticPreset } from '../../../react';
@@ -156,6 +160,36 @@ test('ImageLayout aligns children with different frames and applies cover positi
     const second = host.objects()[1]!;
     expect(Array.from(second.points)).toEqual([1, 100, 110, 200, 210]);
     expect(second.layers[0]).toMatchObject({ source: { x: 200, y: 0, width: 200, height: 200 } });
+  } finally {
+    await host.close();
+  }
+});
+
+test('TileSet falls back to sizes beside a valid tiled scene while native loads stay strict', async () => {
+  const host = scene();
+  const size = { width: 800, height: 400 };
+  const bad = {
+    ...size,
+    type: 'ImageService3',
+    profile: 'level1',
+    id: 'https://example.org/bad',
+    tiles: [{ width: 256 }],
+    sizes: [{ width: 200, height: 100 }],
+  } as Service;
+  const good = { ...bad, id: 'https://example.org/good', tiles: [{ width: 256, scaleFactors: [1, 2] }] };
+  try {
+    await expect(loadIIIFImageResource(bad)).rejects.toThrow(/scale factors/);
+    host.render(
+      <>
+        <TileSet {...size} tiles={{ ...size, id: 'bad', imageService: bad }} />
+        <TileSet {...size} tiles={{ ...size, id: 'good', imageService: good }} />
+      </>
+    );
+    await vi.waitFor(() => expect(host.objects()).toHaveLength(2));
+    const [fallback, tiled] = host.objects().map((o) => (o!.layers[0] as CompositeResource).allImages);
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].getImageUrl?.(0)).toBe('https://example.org/bad/full/200,100/0/default.jpg');
+    expect(tiled).toHaveLength(2);
   } finally {
     await host.close();
   }

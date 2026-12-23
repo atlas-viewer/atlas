@@ -86,6 +86,8 @@ export type AtlasProps = {
   overlayStyle?: any;
   containerStyle?: any;
   containerProps?: any;
+  /** @deprecated Popmotion is the default controller. */
+  interactionMode?: 'popmotion';
   controllerConfig?: PopmotionControllerConfig;
   renderPreset?: PresetNames | Presets;
   hideInlineStyle?: boolean;
@@ -182,7 +184,7 @@ export const Atlas: React.FC<
   }
 > = memo(function Atlas(props) {
   let {
-    camera, initialView, keyboard=true, motion,
+    camera, initialView, keyboard, motion,
     htmlChildren,
     renderer,
     onRendererChange,
@@ -206,6 +208,7 @@ export const Atlas: React.FC<
     // eslint-disable-next-line
     unstable_noReconciler = false,
     hideInlineStyle = false,
+    interactionMode: _interactionMode,
     controllerConfig,
     children,
     overlayStyle,
@@ -313,6 +316,11 @@ export const Atlas: React.FC<
     if (renderer) {
       // The lightweight canvas entry only registers the Canvas preset.
       presetName = renderer === 'dom' && presetRegistry['static-preset'] ? 'static-preset' : 'default-preset';
+      // Legacy static embeds must leave scrolling to the surrounding page.
+      if (presetName === 'static-preset') {
+        presetOptions.interactive ??= true;
+        hasExplicitPresetOptions = true;
+      }
       delete presetOptions.unstable_webglRenderer;
     }
 
@@ -391,7 +399,22 @@ export const Atlas: React.FC<
         if (previousOrientation.current) {
           // Reconciliation may commit after onCreated, when the initial world size would reset the camera.
           const { width, height } = previousOrientation.current;
-          restoreOnLayout.current = { runtime: ctx.runtime, viewport: pendingRestoreViewportRef.current, width, height };
+          const rt = ctx.runtime;
+          const viewport = pendingRestoreViewportRef.current;
+          const restore = { runtime: rt, viewport, width, height };
+          restoreOnLayout.current = restore;
+          // Matching the preset's placeholder dimensions produces no layout event.
+          // Expire the snapshot once content paints or the viewer moves while loading.
+          const release = rt.registerHook('useAfterFrame', () => {
+            const view = rt.getViewport();
+            if (restoreOnLayout.current === restore) {
+              const unmoved = view.x === viewport.x && view.y === viewport.y &&
+                view.width === viewport.width && view.height === viewport.height;
+              if (unmoved && !rt.world.getObjects().some(Boolean)) return;
+              restoreOnLayout.current = undefined;
+            }
+            release();
+          });
           ctx.runtime.viewRotation = previousOrientation.current.rotation;
           ctx.runtime.viewFlip = previousOrientation.current.flip;
           previousOrientation.current = undefined;
@@ -447,7 +470,7 @@ export const Atlas: React.FC<
 
   useEffect(()=>{
     const node=preset?.canvas ?? refs.container.current;
-    if (node && preset) return bindKeyboard(node,preset.runtime,keyboard);
+    if (node && preset) return bindKeyboard(node, preset.runtime, keyboard ?? !!preset.controller);
   },[preset, keyboard, refs]);
   // Keep the initializer stable across renders with new padding/position object identities.
   // Remounting the non-reconciler canvas would reset a user-controlled camera.
@@ -880,8 +903,9 @@ export const Atlas: React.FC<
       return rt.world.addLayoutSubscriber((type) => {
         if (type !== 'recalculate-world-size') return;
         const restore = restoreOnLayout.current;
-        if (restore?.runtime === rt && rt.world.width === restore.width && rt.world.height === restore.height) {
-          restoreOnLayout.current = undefined;
+        const firstLayout = restore?.runtime === rt && rt.world.width > 0 && rt.world.height > 0;
+        if (firstLayout) restoreOnLayout.current = undefined;
+        if (firstLayout && rt.world.width === restore.width && rt.world.height === restore.height) {
           rt.setViewport(restore.viewport);
           rt.updateControllerPosition();
           rt.updateNextFrame();
@@ -1261,7 +1285,7 @@ export const Atlas: React.FC<
       }}
     >
       {presetName === 'static-preset' ? (
-        <Container className="atlas-static-container" ref={refs.container as any} tabIndex={0} {...containerProps} />
+        <Container className="atlas-static-container" ref={refs.container as any} tabIndex={(keyboard ?? !!preset?.controller) ? 0 : undefined} {...containerProps} />
       ) : (
         <>
           <canvas

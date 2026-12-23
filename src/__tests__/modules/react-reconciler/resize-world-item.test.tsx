@@ -15,16 +15,16 @@ setupActEnvironment();
 let cleanup: () => void;
 afterEach(() => cleanup());
 
-function mount(legacy = false, constrain?: ResizeConstraint) {
-  const canvas = document.createElement('canvas');
+function mount(legacy = false, constrain?: ResizeConstraint, dom = false) {
+  const surface = document.createElement(dom ? 'div' : 'canvas');
   const host = document.body.appendChild(document.createElement('div'));
-  vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30 } as DOMRect);
+  vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30 } as DOMRect);
   const runtime = {
     mode: 'sketch',
     updateNextFrame: vi.fn(),
     viewerToWorld: (x: number, y: number) => ({ x: 2 * x, y: 2 * y }),
   };
-  const preset = { canvas, runtime } as unknown as Preset;
+  const preset = { [dom ? 'container' : 'canvas']: surface, runtime } as unknown as Preset;
   const root = createRoot(host);
   const save = vi.fn();
   const portal = new Box();
@@ -152,4 +152,16 @@ test('independent viewers only finish the pointer that started on their handle',
   first.pointer('pointercancel', 3);
   first.pointer('pointerup', 3, 60);
   expect(first.save).not.toHaveBeenCalled();
+});
+
+test('container-only DOM presets resize with pointer handles and legacy bindings', () => {
+  const pointerHandle = mount(false, undefined, true);
+  pointerHandle.pointer('pointerdown');
+  pointerHandle.pointer('pointerup', 7, 40);
+  expect(pointerHandle.save).toHaveBeenCalledExactlyOnceWith({ x: 10, y: 20, width: 120, height: 100 });
+  cleanup();
+  const { send, save } = mount(true, undefined, true);
+  send(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 40 }));
+  send(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 50 }));
+  expect(save).toHaveBeenCalledExactlyOnceWith({ x: 10, y: 20, width: 120, height: 100 });
 });

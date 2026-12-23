@@ -14,8 +14,10 @@ import { SingleImage } from '../../spacial-content/single-image';
 import { isWarpedImage } from '../../spacial-content/warped-image';
 import { TiledImage } from '../../spacial-content/tiled-image';
 import { Stylesheet } from '../../utility/stylesheet';
+import type { AtlasImageLoadErrorEvent } from '../shared/image-load-events';
 
 type StaticRendererOptions = {
+  onImageError?: (event: AtlasImageLoadErrorEvent) => void;
   imageClass: string;
   addPart: boolean;
   setDraggableFalse: boolean;
@@ -42,6 +44,7 @@ export class StaticRenderer implements Renderer {
   private layerContext?: LayerContext;
   private viewTransform = '';
   private idle = false;
+  private unsupportedWarps = new WeakSet<SpacialContent>();
   private loadingImages = new Set<HTMLImageElement>();
   private pausedImages = new Map<HTMLImageElement, string>();
 
@@ -201,7 +204,22 @@ export class StaticRenderer implements Renderer {
       const tile = paint.getWarpTile(index);
       if (!tile?.indices.length) return;
       if (!tile.affine || tile.resourceMask || tile.destinationMask) {
-        throw new Error('StaticRenderer requires an unmasked affine warp. Use Canvas for meshes and masks.');
+        // A mesh or mask cannot be represented by a CSS affine transform.
+        // Skip only this paint and report once per resource, not on every frame.
+        if (!this.unsupportedWarps.has(paint)) {
+          this.unsupportedWarps.add(paint);
+          const error = new Error('StaticRenderer skipped a warped image. Use Canvas for meshes and masks.');
+          console.warn(error.message);
+          this.options.onImageError?.({
+            renderer: 'dom',
+            severity: 'recoverable',
+            contentId: paint.id,
+            tileIndex: index,
+            willRetry: false,
+            error,
+          });
+        }
+        return;
       }
       // CSS maps the decoded image directly into the frame. The affine
       // coefficients are relative to the projected tile's top left.

@@ -234,7 +234,7 @@ export function attachAnnotationEditor(runtime: Runtime, surface: HTMLElement, e
     event.preventDefault();
     event.stopImmediatePropagation();
     runtime.panMomentumActive = false;
-    runtime.transitionManager.stopTransition();
+    runtime.transitionManager.stopTransition({ preserveResume: false });
     surface.focus({ preventScroll: true });
     surface.setPointerCapture?.(event.pointerId);
     drag = { pointerId: event.pointerId, start, original, anchor, offset, preview: original, drawing };

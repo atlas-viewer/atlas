@@ -43,7 +43,7 @@ function setup(
     shape,
     onChange,
   });
-  function send(type: string, x: number, y: number, pointerId = 1) {
+  function send(type: string, x: number, y: number, pointerId = 1, init: PointerEventInit = {}) {
     return canvas.dispatchEvent(
       new PointerEvent('pointer' + type, {
         pointerId,
@@ -53,6 +53,7 @@ function setup(
         clientY: y + 15,
         bubbles: true,
         cancelable: true,
+        ...init,
       })
     );
   }
@@ -96,6 +97,60 @@ test('commits only the final point, forwards history and releases listeners', ()
   expect(h.send('down', 20, 20)).toBe(true);
 });
 
+test.each([2, 4])('only primary-held movement edits a vertex during a mouse chord (%i)', (buttons) => {
+  const h = setup();
+  const button = buttons === 2 ? 2 : 1;
+  h.send('down', 20, 20, 1, { buttons: 1 });
+  h.send('move', 350, 320, 1, { button: -1, buttons });
+  expect(h.editor.helper.state.pointer).toEqual([20, 20]);
+  h.send('move', 45, 45, 1, { button: -1, buttons: buttons | 1 });
+  expect(h.editor.helper.state.pointer).toEqual([45, 45]);
+  h.send('up', 350, 320, 1, { button, buttons: 1 });
+  expect(h.onChange).not.toHaveBeenCalled();
+  h.send('up', 52, 47, 1, { button: 0 });
+  expect(h.onChange).toHaveBeenCalledOnce();
+  expect(h.onChange.mock.calls[0][0].points[0]).toEqual([52, 47]);
+  h.cleanup();
+});
+
+test('a pen barrel press does not cancel a primary drag on a different pointer', () => {
+  const h = setup();
+  h.send('down', 20, 20, 1, { buttons: 1 });
+  h.send('move', 45, 45, 1, { button: -1, buttons: 1 });
+  h.send('down', 300, 300, 2, { pointerType: 'pen', button: 2, buttons: 2 });
+  h.send('up', 300, 300, 2, { pointerType: 'pen', button: 2 });
+  h.send('up', 52, 47);
+  expect(h.onChange).toHaveBeenCalledOnce();
+  expect(h.onChange.mock.calls[0][0].points[0]).toEqual([52, 47]);
+  h.cleanup();
+});
+
+test('a secondary final release discards a chorded drag even without pointer capture', () => {
+  const h = setup();
+  h.send('down', 20, 20, 1, { buttons: 1 });
+  h.send('move', 45, 45, 1, { button: 2, buttons: 3 });
+  h.send('move', 350, 320, 1, { button: 0, buttons: 2 });
+  h.send('up', 350, 320, 1, { button: 2, buttons: 0 });
+  expect(h.onChange).not.toHaveBeenCalled();
+  expect(h.editor.getSnapshot().canUndo).toBe(false);
+  h.send('down', 20, 20);
+  h.send('move', 45, 45);
+  h.send('up', 52, 47);
+  expect(h.onChange.mock.calls[0][0].points[0]).toEqual([52, 47]);
+  h.cleanup();
+});
+
+test.each(['pen', 'touch'])('%s cancellation ignores the button field and restores a split edge', (pointerType) => {
+  const h = setup();
+  h.send('down', 100, 20, 1, { pointerType, buttons: 1 });
+  h.send('move', 110, 60, 1, { pointerType, button: -1, buttons: 1 });
+  expect(h.host.querySelectorAll('circle')).toHaveLength(4);
+  h.send('cancel', 110, 60, 1, { pointerType, button: -1 });
+  expect(h.editor.getSnapshot()).toMatchObject({ count: 3, tool: 'pointer', canUndo: false });
+  expect(h.onChange).not.toHaveBeenCalled();
+  h.cleanup();
+});
+
 test('keeps handles screen sized and edits in clipped frame coordinates', () => {
   const frame = new AtlasContainer({ x: 30, y: 20, width: 100, height: 100, clip: true });
   const h = setup(frame);
@@ -108,6 +163,23 @@ test('keeps handles screen sized and edits in clipped frame coordinates', () => 
   h.send('up', 140, 120);
   expect(h.onChange.mock.calls[0][0].points[0]).toEqual([40, 40]);
   h.cleanup();
+});
+
+test('focus leaving a text field does not cancel a new drag in a different pane', () => {
+  const h = setup();
+  const input = document.createElement('input');
+  document.body.append(input);
+  try {
+    input.focus();
+    h.send('down', 20, 20);
+    input.blur();
+    h.send('move', 44, 46);
+    h.send('up', 44, 46);
+    expect(h.onChange.mock.calls.at(-1)?.[0].points[0]).toEqual([44, 46]);
+  } finally {
+    input.remove();
+    h.cleanup();
+  }
 });
 
 test.each(['cancel', 'escape', 'blur', 'multitouch'])('discards previews on %s', (reason) => {
