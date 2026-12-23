@@ -47,7 +47,7 @@ function dispose() {
 
 - `read()` returns a snapshot. `toWorld(point)` and `toScreen(point)` convert between world coordinates and viewer-relative CSS pixels.
 - `zoomBy(2)` doubles magnification. `rotateBy(15)` turns clockwise by 15 degrees. Both accept an optional origin in world coordinates. `home()` fits the scene and preserves rotation.
-- Button controls can animate with `camera.zoomBy(1.4, { duration: 320 })` and `camera.home({ duration: 600 })`. Omit the duration for immediate movement. Guided regions use a one-second sine ease by default. Pass `motion: {}` to animate the other moves by default or `motion: false` to skip animation. Moves respect reduced motion. Await a command for true on completion or false on interruption.
+- Camera moves animate by default. Zoom takes 320 ms, home 600 ms, fit 1000 ms, and pan and rotation 250 ms. Use `camera.zoomBy(1.4, { duration: 0 })` for an immediate move or `motion: false` to disable transitions across the viewer. Atlas respects reduced motion. Await a command for true on completion or false on interruption.
 - The guide sets `maxOverZoom` to 5 to allow inspection beyond native resolution. The library default remains 1.
 - `camera.panBy(dx, dy)` uses CSS pixels. With focus on the standalone canvas, the arrow keys pan, **+** and **−** zoom, and **Home** or **0** returns to the fitted view. Set `keyboard: false` to supply your own bindings.
 - `atlas()` uses continuous scheduling by default. Demand mode sleeps between updates. Call `viewer.invalidate()` after direct buffer writes or changes outside Atlas. Custom renderers can implement `setInvalidate` to wake a sleeping runtime after asynchronous work.

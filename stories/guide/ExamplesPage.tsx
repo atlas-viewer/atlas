@@ -153,7 +153,7 @@ function Stage({ story }: { story: Example }) {
             value={angle}
             onChange={(value) => {
               setAngle(value);
-              camera?.rotateTo(value);
+              camera?.rotateTo(value, { duration: 0 });
             }}
           />
         )}
